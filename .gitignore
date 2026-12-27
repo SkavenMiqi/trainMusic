@@ -1,0 +1,50 @@
+# Reference project and local build products
+/fitness/
+/bin/
+/build/
+/dist/
+/.buildozer/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.pem
+*.p12
+*.key
+*.pfx
+local.properties
+
+# Local screenshots, extracts and recordings
+/artifacts/*
+!/artifacts/check_desktop_ui.py
+!/artifacts/prepare_guitar_audio.py
+/coach_ui/assets/
+
+# User profiles, API credentials and practice history
+*.sqlite*
+*.db
+*.db-*
+*.log
+.env
+.env.*
+coach.json
+coach.tmp
+coach-appearance.txt
+credentials*.json
+secrets*.json
+*.ini
+
+# Python and editor files
+__pycache__/
+*.py[cod]
+*.egg-info/
+venv/
+.venv*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

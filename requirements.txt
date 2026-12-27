@@ -1,0 +1,4 @@
+kivy>=2.2,<3
+Pillow>=9
+sounddevice>=0.5,<1
+pygments>=2.15,<3
