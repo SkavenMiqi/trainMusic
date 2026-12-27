@@ -269,6 +269,9 @@ class CoachPanel(ModalView):
         self.refresh()
 
     def speak(self):
+        if self.app.recorder:
+            self.status.text = '请先停止练习录音。'
+            return
         if self.app.tuner:
             self.status.text = '请先停止麦克风调音。'
             return
@@ -282,6 +285,9 @@ class CoachPanel(ModalView):
     def listen(self):
         if self.audio:
             self.cancel_audio()
+            return
+        if self.app.recorder:
+            self.status.text = '请先停止练习录音。'
             return
         if self.app.tuner:
             self.status.text = '调音器正在用麦克风，请先停止调音。'

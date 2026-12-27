@@ -90,6 +90,63 @@ class PlanStoreTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = PracticeStore(Path(folder.name) / 'practice.sqlite3')
 
+    def test_optional_quick_round_then_standard_round(self):
+        store = self.store
+        original = store.sequence('quick')
+        store.deploy(DAY, 'quick', short=True, focus_choice='chords')
+        session, items = store.get_day(DAY)
+        self.assertEqual(store.plan_for(session).minutes, {'setup': 2, 'chords': 8, 'song': 5})
+        self.assertEqual([ex.key for ex in store.sequence(DAY)], ['setup', 'chords', 'song'])
+        self.assertEqual(len(items), 3)
+        store.toggle_item(DAY, 'setup')
+        store.finish_task(DAY, 'chords', '正好', 60, True)
+        store.toggle_item(DAY, 'song')
+        self.assertIsNone(store.get_day(DAY)[0]['active_since'])
+        self.assertEqual((store.history()[0]['done'], store.history()[0]['total']), (3, 3))
+        self.assertEqual(len(store.round_attempts(DAY)), 1)
+        store.change_mode(DAY, 'standard')
+        session, items = store.get_day(DAY)
+        self.assertFalse(any(items.values()))
+        self.assertFalse(store.recorded(DAY, 'chords'))
+        self.assertEqual(len(items), 6)
+        self.assertEqual(store.history()[0]['total'], 3)
+        summary = store.history()[0]
+        self.assertEqual((summary['current_done'], summary['current_total'], summary['previous_rounds']), (0, 6, 1))
+        self.assertEqual(len(store.round_attempts(DAY)), 0)
+        self.assertEqual(store.sequence('quick'), original)
+        self.assertEqual(self.store.feedback(DAY), {})
+        self.assertEqual(len(store.day_attempts(DAY)), 1)
+
+    def test_hidden_items_restored_after_mid_round_changes(self):
+        self.store.deploy(DAY, 'quick')
+        self.store.toggle_item(DAY, 'picking')
+        self.store.change_mode(DAY, 'quick', short=True, focus_choice='rhythm')
+        self.assertNotIn('picking', self.store.get_day(DAY)[1])
+        with self.assertRaises(ValueError):
+            self.store.toggle_item(DAY, 'picking')
+        self.store.change_mode(DAY, 'quick')
+        self.assertTrue(self.store.get_day(DAY)[1]['picking'])
+
+    def test_scheduling_reason_override_and_frozen_order(self):
+        store = self.store
+        store.deploy(DAY, 'quick', short=True, focus_choice='chords')
+        store.record_attempt(DAY, 'picking', 60, True)
+        first = store.plan_for(store.get_day(DAY)[0])
+        store.change_mode(DAY, 'quick', ['chords', 'setup', 'song'], keep_plan=True)
+        self.assertEqual(first, store.plan_for(store.get_day(DAY)[0]))
+        late = store.preview('2026-12-24', 'quick')
+        self.assertEqual(late.focus, 'picking')
+        self.assertIn('5天', late.reason)
+        store.record_attempt(DAY, 'rhythm', 60, False)
+        weak = store.preview('2026-12-24', 'quick')
+        self.assertEqual(weak.focus, 'rhythm')
+        self.assertIn('待巩固', weak.reason)
+        manual = store.preview('2026-12-24', 'quick', focus_choice='chords')
+        self.assertEqual(manual.focus, 'chords')
+        self.assertFalse(manual.weak)
+        with self.assertRaises(ValueError):
+            store.preview(DAY, 'm30', short=True)
+
     def test_preview_is_read_only_and_snapshot_survives_new_attempts(self):
         store = self.store
         plan = store.preview(DAY, 'm75')

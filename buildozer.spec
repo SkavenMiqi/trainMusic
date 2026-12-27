@@ -4,9 +4,9 @@ package.name = trainmusic
 package.domain = org.skaven
 source.dir = .
 source.include_exts = py,png,gif,ttf,json,txt,wav
-source.exclude_dirs = fitness,__pycache__,bin,artifacts,tests,tools
-version = 0.2.5
-requirements = python3,kivy==2.3.1,pyjnius,pygments,pillow
+source.exclude_dirs = fitness,__pycache__,bin,artifacts,tests,tools,dist,build,.venv,.venv-release
+version = 1.0.0
+requirements = python3,kivy==2.3.1,pyjnius,pygments,pillow,defusedxml,mido,packaging,PyGuitarPro,attrs
 icon.filename = assets/brand/trainmusic.png
 orientation = portrait
 fullscreen = 0

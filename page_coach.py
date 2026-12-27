@@ -146,7 +146,7 @@ def drill_page(key):
 
 def exercise_page(exercise, daily=None, *, phase='', bpm=None):
     key = exercise.key
-    if not daily:
+    if not daily or key not in daily.minutes:
         return PageGuide(exercise.name, GUIDES[key].detail, exercise.steps, exercise.correction, exercise.check)
     lesson = daily.lesson(key)
     focus = f'第 {daily.stage} 阶段 · {daily.minutes[key]} 分钟'
@@ -208,13 +208,16 @@ def plan_page(title, daily, exercises, hint):
 def main_page(app):
     if app.page == 'today':
         if not app.plan:
+            home = getattr(app.shell._warmup, 'planner', None)
+            if home:
+                return plan_page('今日训练', home.plan, home.sequence, home.plan.reason + '。')
             mode = app.next_mode()
             return plan_page('今日训练', app.store.preview(app.day, mode), app.store.sequence(mode),
                              '拖动滑条选择 15 到 120 分钟，每档 15 分钟。点「开始练习」执行当前顺序。')
         current = next((item for item in app.plan if not item['completed']), None)
         if current:
             return active_exercise(app, current['exercise'])
-        return PageGuide('今日训练', '六项训练已完成。', ('打开「今日任务」，记下最卡的两拍和速度。', '去练习复盘比较最近几次的稳定速度。'))
+        return PageGuide('今日训练', '本轮训练已完成。', ('打开「今日任务」，记下最卡的两拍和速度。', '去练习复盘比较最近几次的稳定速度。'))
     if app.page == 'archive':
         tab = app.shell._library_view.current
         panel = app.shell._library_panels[tab]

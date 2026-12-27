@@ -2,3 +2,6 @@ kivy>=2.2,<3
 Pillow>=9
 sounddevice>=0.5,<1
 pygments>=2.15,<3
+defusedxml>=0.7,<1
+mido>=1.3,<2
+PyGuitarPro>=0.11,<1

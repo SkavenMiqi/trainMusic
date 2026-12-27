@@ -32,12 +32,14 @@ def _lettering(text, size):
 
 
 class GuitarDiagram(Widget):
-    def __init__(self, key, *, chord='Em', position=None, compact=False, lesson=None, **kwargs):
+    def __init__(self, key, *, chord='Em', position=None, compact=False, lesson=None, expanded=False, **kwargs):
         super().__init__(**kwargs)
         self.key, self.chord, self.compact = key, chord, compact
         self.position = position
         self.heard = None
         self.lesson = lesson
+        self.expanded = expanded
+        self.selection = None
         self.active = None  # Only set by the guide player. Archive tiles stay static.
         self.bind(pos=self.draw, size=self.draw)
         self.draw()
@@ -69,7 +71,8 @@ class GuitarDiagram(Widget):
         self.scale = min(self.width / 280, self.height / 160, dp(1.45))
         if self.lesson:
             self._columns = min(4 if self.compact else 8, len(self.lesson.columns))
-            self.scale = min(self.width / (36 + self._columns * 29), self.height / 160, dp(1.5))
+            limit = dp(3.5 if self.expanded else 1.5)
+            self.scale = min(self.width / (36 + self._columns * 29), self.height / 160, limit)
         elif self.key not in ('chords', 'fretboard', 'song'):
             count = len(GUIDES[self.key].strings)
             self._columns = count
@@ -108,7 +111,18 @@ class GuitarDiagram(Widget):
         count = self._columns
         start = (self.active or 0) // count * count
         gap, row = 29 * s, 18 * s
+        if self.expanded:
+            gap = (self.width - 36 * s) / count
+            row = min(self.height / 9, 31 * s)
         left, top = self.center_x - (count / 2) * gap + 6 * s, self.center_y + 2.5 * row
+        if self.selection:
+            first, last = self.selection
+            lo = max(0, (first - 1) * self.lesson.division - start)
+            hi = min(count, last * self.lesson.division - start)
+            if lo < hi:
+                Color(*theme.VFD_CYAN[:3], .12)
+                Rectangle(pos=(left + lo * gap, top - 6.8 * row), size=((hi-lo) * gap, 8.6 * row))
+                self.line((left+lo*gap, top-.1*row, left+hi*gap, top-.1*row), theme.VFD_CYAN, 1.1)
         if self.active is not None:
             Color(*theme.VFD_ORANGE_DIM)
             Rectangle(pos=(left + (self.active - start) * gap, top - 6.8 * row), size=(gap, 8.6 * row))
@@ -123,7 +137,10 @@ class GuitarDiagram(Widget):
             x = left + (offset + .5) * gap
             if offset and not sub and beat % 4 == 0:
                 self.line((x-gap/2, top, x-gap/2, top-5*row), theme.VFD_BLUE)
-            self.text('+' if sub else str(beat % 4 + 1), x, top + 1.15*row, theme.TEXT_PRIMARY, 12)
+            ink = accent if self.expanded and i == self.active else theme.TEXT_PRIMARY
+            labels = getattr(self.lesson, 'beat_labels', None)
+            beat_text = labels[i] if labels else ('+' if sub else str(beat % 4 + 1))
+            self.text(beat_text, x, top + 1.15*row, ink, 12)
             for string, fret in col.notes:
                 self.text(str(fret), x, top - (string - 1)*row, accent, 14, background=True)
             if col.mark:

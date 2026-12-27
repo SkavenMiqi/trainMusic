@@ -46,6 +46,8 @@ class DailyPlan:
     focus: str
     weak: bool
     minutes: dict[str, int]
+    reason: str = ''
+    chosen: str = ''
 
     @property
     def total(self):
@@ -113,7 +115,7 @@ _WEIGHTS = (
 )
 
 
-def build_plan(day, mode, milestones, recent):
+def build_plan(day, mode, milestones, recent, *, short=False, focus_choice='', gaps=None):
     """recent maps each exercise to up to three clean flags, newest first."""
     total = minutes_for(mode)
     stage = next((i for i in range(1, len(STAGES) + 1) if i not in milestones), len(STAGES))
@@ -121,11 +123,31 @@ def build_plan(day, mode, milestones, recent):
     # Rotate the starting point to vary the daily focus and break ties.
     offset = date.fromisoformat(day).toordinal() % len(SKILLS)
     order = SKILLS[offset:] + SKILLS[:offset]
+    if short and total != 15:
+        raise ValueError('三项速练仅适用于 15 分钟。')
+    if short:
+        order = tuple(k for k in order if k != 'song')
+    if focus_choice and focus_choice not in order:
+        raise ValueError('请选择有效的训练重点。')
+    gaps = gaps or {}
     failures = {k: recent[k][:3].count(False) for k in order if recent.get(k) and not recent[k][0]}
-    focus = max(failures, key=failures.get) if failures else order[0]
+    overdue = {k: gaps[k] for k in order if gaps.get(k, 0) >= 3}
+    if focus_choice:
+        focus, reason = focus_choice, '手选重点'
+    elif failures:
+        focus = max(failures, key=lambda k: (failures[k], gaps.get(k, 0)))
+        reason = f'最近{len(recent[focus][:3])}轮中{failures[focus]}轮待巩固'
+    elif overdue:
+        focus = max(overdue, key=overdue.get)
+        reason = f'距上次自检{gaps[focus]}天'
+    else:
+        focus, reason = order[0], '每日轮换'
+    if short:
+        return DailyPlan(stage, focus, focus in failures, {'setup': 2, focus: 8, 'song': 5},
+                         reason, focus_choice)
     for key, count in failures.items():
         weights[key] += 2 + count
-    weights[focus] += 4
+    weights[focus] += 10 if focus_choice else 4
     # Allocate the next minute to the most under-served skill. Increasing the
     # slider replays the same allocation, so no block shrinks at a higher step.
     minutes = {'setup': min(5, 2 + total // 30), **dict.fromkeys(SKILLS, 2)}
@@ -134,7 +156,7 @@ def build_plan(day, mode, milestones, recent):
         available = (k for k in order if minutes[k] < total // 3)
         key = max(available, key=lambda k: weights[k] / (minutes[k] + 1))
         minutes[key] += 1
-    return DailyPlan(stage, focus, bool(failures), minutes)
+    return DailyPlan(stage, focus, focus in failures, minutes, reason, focus_choice)
 
 
 def legacy_plan(mode):

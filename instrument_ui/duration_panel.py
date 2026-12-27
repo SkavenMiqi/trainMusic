@@ -7,6 +7,7 @@ from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.slider import Slider
+from kivy.uix.spinner import Spinner
 
 from curriculum import EXERCISES
 from daily_plan import DURATIONS, minutes_for
@@ -77,6 +78,8 @@ class _AllocationRow(BoxLayout):
         self.add_widget(self.captions)
         self.minutes = _label(12, theme.VFD_CYAN, 'right', size_hint_x=None, width=dp(35), bold=True)
         self.add_widget(self.minutes)
+        self.arrows = []
+        self.index = index
         if move:
             for icon, direction in [('↑', -1), ('↓', 1)]:
                 key = Button(text=f'[font=Symbols]{icon}[/font]', markup=True, size_hint_x=None,
@@ -85,6 +88,7 @@ class _AllocationRow(BoxLayout):
                              disabled=not 0 <= index + direction < len(EXERCISES))
                 key.bind(on_release=lambda _, delta=direction: move(index, delta))
                 self.add_widget(key)
+                self.arrows.append((key, direction))
         with self.canvas.before:
             Color(*theme.DISPLAY_GLASS)
             self._base = Rectangle()
@@ -95,6 +99,8 @@ class _AllocationRow(BoxLayout):
         self.bind(size=self._layout, pos=self._draw)
 
     def update(self, exercise, plan):
+        for arrow, direction in self.arrows:
+            arrow.disabled = not 0 <= self.index + direction < len(plan.minutes)
         key = exercise.key
         self.name.text = exercise.name
         self._lesson = plan.lesson(key).title
@@ -134,10 +140,14 @@ class _RowScroll(ScrollView):
         self.g_translate.xy = round(self.g_translate.x), round(self.g_translate.y)
 
 
-class DurationPanel(BoxLayout):
-    """Update the six rows in place while the player drags the slider."""
+FOCUS_CHOICES = {'自动重点': '', '重点 · 拨弦': 'picking', '重点 · 节奏': 'rhythm',
+                 '重点 · 和弦': 'chords', '重点 · 指板': 'fretboard', '重点 · 曲目': 'song'}
 
-    def __init__(self, mode, *, move=None, compact=False):
+
+class DurationPanel(BoxLayout):
+    """Duration, optional focus override and a read-only preview until confirmed."""
+
+    def __init__(self, mode, *, move=None, compact=False, options=None):
         super().__init__(orientation='vertical', spacing=dp(5))
         display = SmokedDisplay(orientation='vertical', size_hint_y=None, height=dp(96),
                                 padding=(dp(5), dp(3)))
@@ -152,21 +162,61 @@ class DurationPanel(BoxLayout):
         self.focus = _label(11, theme.VFD_ORANGE)
         display.add_widget(self.focus)
         self.add_widget(display)
+        self.short = False
+        self.focus_choice = ''
+        self.options = options
+        if options:
+            controls = BoxLayout(spacing=dp(4), size_hint_y=None, height=dp(32))
+            self.quick = Button(text='三项速练', background_normal='', font_size=dp(12))
+            self.quick.bind(on_release=lambda *_: self.choose(not self.short, self.focus_choice))
+            self.picker = Spinner(text='自动重点', values=tuple(FOCUS_CHOICES), font_size=dp(12),
+                                  background_normal='', background_color=theme.PANEL_RAISED,
+                                  color=theme.VFD_CYAN)
+            self.picker.bind(text=self._choose_focus)
+            controls.add_widget(self.quick)
+            controls.add_widget(self.picker)
+            self.add_widget(controls)
+            self.choose(False, '', notify=False)
 
         scroll = _RowScroll(do_scroll_x=False, always_overscroll=False)
-        rows = BoxLayout(orientation='vertical', spacing=dp(3))
+        self.row_box = BoxLayout(orientation='vertical', spacing=dp(3))
+        self.minimum_row = dp(18 if compact else 49)
         self.rows = [_AllocationRow(index, move) for index in range(len(EXERCISES))]
-        for row in self.rows:
-            rows.add_widget(row)
-        rows.size_hint_min_y = dp(18 if compact else 49) * len(self.rows) + rows.spacing * (len(self.rows) - 1)
-        scroll.add_widget(rows)
+        scroll.add_widget(self.row_box)
         self.add_widget(scroll)
+
+    def _choose_focus(self, _, text):
+        if FOCUS_CHOICES[text] != self.focus_choice:
+            self.choose(self.short, FOCUS_CHOICES[text])
+
+    def choose(self, short, focus_choice, *, notify=True):
+        self.short = short
+        self.focus_choice = '' if short and focus_choice == 'song' else focus_choice
+        self.quick.text = '恢复六项' if short else '三项速练'
+        self.quick.background_color = theme.VFD_ORANGE if short else theme.PANEL_RAISED
+        self.quick.color = theme.CHASSIS if short else theme.VFD_ORANGE
+        self.picker.values = [k for k, v in FOCUS_CHOICES.items() if not short or v != 'song']
+        self.picker.text = next(k for k, v in FOCUS_CHOICES.items() if v == self.focus_choice)
+        if short and self.slider.value != 15:
+            self.slider.value = 15
+        elif notify:
+            self.options()
+
+    def plan_options(self):
+        if self.short and self.slider.value != 15:
+            self.choose(False, self.focus_choice, notify=False)
+        return dict(short=self.short, focus_choice=self.focus_choice)
 
     def update(self, plan, sequence):
         self.readout.text = f'{plan.total} 分钟'
         self.stage.text = f'第{plan.stage}阶段' + (f' · 含休息{plan.rest}分' if plan.rest else '')
-        reason = '自检待巩固' if plan.weak else '轮换重点'
-        target = next(item.name for item in sequence if item.key == plan.focus)
-        self.focus.text = f'{reason}   /   {target}'
+        reason = plan.reason or ('自检待巩固' if plan.weak else '每日轮换')
+        target = plan.lesson(plan.focus).title
+        self.focus.text = f'{reason}  /  {target}'
+        if len(self.row_box.children) != len(sequence):
+            self.row_box.clear_widgets()
+            for row in self.rows[:len(sequence)]:
+                self.row_box.add_widget(row)
+            self.row_box.size_hint_min_y = (self.minimum_row + self.row_box.spacing) * len(sequence) - self.row_box.spacing
         for row, exercise in zip(self.rows, sequence):
             row.update(exercise, plan)

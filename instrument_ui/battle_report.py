@@ -9,11 +9,11 @@ from . import sounds
 
 
 def show_battle_report(app):
-    attempts = app.store.day_attempts(app.day)
+    attempts = app.store.round_attempts(app.day)
     minutes, seconds = divmod(app.store.round_elapsed(app.timer_session), 60)
     lines = ['[color=#ff4b3e][b]MISSION COMPLETE / 今日练习完成[/b][/color]',
              f'完成 {len(app.plan)} 项  ·  计划 {app.daily_plan.total} 分钟  ·  用时 {minutes:02d}:{seconds:02d}',
-             f'记录 {len(attempts)} 轮  ·  达标 {sum(row["clean"] for row in attempts)} 轮',
+             f'本轮自检 {len(attempts)} 次  ·  达标 {sum(row["clean"] for row in attempts)} 次',
              '点击「今日任务」写下笔记，回顾今天的练习。']
     content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(16))
     with content.canvas.before:

@@ -33,24 +33,28 @@ from coach_ui.topbar import CoachKey
 from page_coach import PageGuide, active_exercise, chord_page, drill_page, player_page
 from coach_ui.output_modes import output_instruction
 from coach_ui.storage import History as CoachHistory
-from curriculum import EXERCISES, PRACTICE_TARGETS, STAGES, STAGE_PRACTICE, suggested_bpm
+from curriculum import EXERCISES, PRACTICE_TARGETS, STAGES, STAGE_PRACTICE, progress_hint
 from daily_plan import minutes_for
 from guitar_guides import CHORDS, DRILLS, GUIDES, chord_name
 from instrument_ui import theme
 from instrument_ui.controls import InstrumentPanel, MechanicalButton, SmokedDisplay
 from instrument_ui.rotary import RotaryEncoder
 from instrument_ui.skin import load_skin
-from instrument_ui.main_layout import MainLayout
+from instrument_ui.main_layout import MainLayout, get_app_version
 from instrument_ui.plan_popup import PlanPopup
 from instrument_ui.battle_report import show_battle_report
 from instrument_ui.dashboard import SegmentMeter
 from instrument_ui.guitar_diagram import GuitarDiagram
 from instrument_ui.guide_player import DEMO_DIR, GuidePlayer
+from instrument_ui.focus import FocusView
 from instrument_ui.listening import ListeningBar
 from guitar_audio import SAMPLES
 from lesson_tabs import lesson_tab
 from metronome import ACCENTS, DIVISIONS, SIGNATURES, Metronome
 from practice_store import PracticeStore
+from practice_recordings import RecordingLibrary
+from training_store import Journal
+from skill_progress import METHODS, Skill, attempt_title, recent_practices, tempo_offer
 from tuner import MicrophoneTuner, TUNINGS, cents, note_name
 
 
@@ -66,6 +70,12 @@ FONT = 'Roboto'
 class ChineseSpinnerOption(SpinnerOption):
     def __init__(self, **kwargs):
         super().__init__(font_name=FONT, **kwargs)
+
+
+class PracticeOption(ChineseSpinnerOption):
+    def __init__(self, **kwargs):
+        super().__init__(height=dp(50), font_size=dp(13), halign='center',
+                         background_normal='', background_color=theme.PANEL_RAISED, color=TEXT, **kwargs)
 
 
 class PracticeScrollView(ScrollView):
@@ -192,13 +202,19 @@ def duration(seconds):
 
 
 class TrainMusicApp(App):
-    title = 'TrainMusic · 电吉他练习台'
+    title = f'TrainMusic · 电吉他练习台  v{get_app_version()}'
     icon = str(Path(__file__).resolve().parent / 'assets' / 'brand' / 'trainmusic.png')
 
     def build(self):
         Window.clearcolor = BG
         Window.softinput_mode = 'below_target'
+        from practice_backup import recover
+        recover(self.user_data_dir)
         self.store = PracticeStore(Path(self.user_data_dir) / 'practice.sqlite3')
+        self.recordings = RecordingLibrary(self.user_data_dir)
+        self.journal = Journal(self.user_data_dir)
+        self.lab = self.active_tool = None
+        self.recorder = self.draft = self.take_browser = None
         self.coach_path = Path(self.user_data_dir) / 'coach.json'
         self.coach_config = CoachConfig.load(self.coach_path)
         register_fonts()
@@ -209,6 +225,7 @@ class TrainMusicApp(App):
         self.coach_closed = False
         self.coach_view = None
         self.metronome = Metronome()
+        self.focus_view = None
         self.listening = None
         self.tuner = None
         self.tuner_dialog = None
@@ -235,6 +252,7 @@ class TrainMusicApp(App):
         return self.shell
 
     def load_day(self):
+        self.pending_plan = self.journal.get('proposal','next')
         self.timer_session, items = self.store.get_day(self.day)
         self.entries = self.store.history()
         self.plan = []
@@ -248,6 +266,9 @@ class TrainMusicApp(App):
     def tick(self, _dt=0):
         today = date.today().isoformat()
         if today != self.day:
+            if self.focus_view:
+                self.focus_view.dismiss(animation=False)
+            self.metronome.stop()
             self.save_today_note()
             self.note_editor = None
             self.store.pause(self.day)
@@ -272,13 +293,16 @@ class TrainMusicApp(App):
         self.shell.select(page)
 
     def next_mode(self):
+        if self.pending_plan and all(item['completed'] for item in self.plan):
+            return self.preferred_mode or 'm30'
         return self.preferred_mode or (self.entries[0]['mode'] if self.entries else 'standard')
 
     def target_bpm(self, key):
         if key in self.tempo_overrides:
             return self.tempo_overrides[key]
-        progress = self.store.exercise_progress().get(key)
-        return suggested_bpm(key, progress['latest'] if progress else None)
+        stage = self.daily_plan.stage if self.daily_plan else 1
+        progress = self.store.exercise_progress(stage).get(key)
+        return progress['latest']['bpm'] if progress else PRACTICE_TARGETS[key].bpm
 
     def send_coach(self):
         view = self.coach_view
@@ -368,22 +392,60 @@ class TrainMusicApp(App):
             if note != self.store.get_review(week):
                 self.store.save_review(week, note)
 
-    def deploy(self, mode, keys=None, button=None):
-        if keys is None:
-            keys = [item.key for item in self.store.sequence(mode)]
+    def deploy(self, mode, keys=None, button=None, *, short=False, focus_choice='', keep_plan=False):
+        new_round = all(item['completed'] for item in self.plan)
+        options = dict(short=short, focus_choice=focus_choice)
         if self.store.get_day(self.day)[0] is None:
-            self.store.deploy(self.day, mode, keys)
+            self.store.deploy(self.day, mode, keys, **options)
         else:
-            self.store.change_mode(self.day, mode, keys)
+            self.store.change_mode(self.day, mode, keys, keep_plan=keep_plan, **options)
+        if new_round and self.pending_plan:
+            self.journal.remove('proposal','next')
+        self.tempo_overrides.clear()
         self.preferred_mode = None
         self.show('today')
         self.shell.deployed(button)
 
     def toggle_item(self, key):
         self.store.toggle_item(self.day, key)
+        self.after_task()
+
+    def after_task(self):
         self.show('today', keep_scroll=True)
         if self.plan and all(item['completed'] for item in self.plan):
             show_battle_report(self)
+
+    def finish_practice(self, exercise, difficulty, bpm):
+        key = exercise.key
+        metro = self.metronome
+        def finish(clean=None):
+            self.store.finish_task(self.day, key, difficulty, bpm, clean, signature=metro.signature,
+                                   division=metro.division)
+            self.tempo_overrides.pop(key, None)
+            self.after_task()
+
+        if self.store.recorded(self.day, key):
+            finish()
+            return
+        dialog, panel = self.show_dialog('完成自检')
+        dialog.coach_page = lambda: PageGuide('完成自检', self.daily_plan.lesson(key).title,
+            (check, '练习感受只用于记录难度。请按自检标准评分，也可以只完成任务。'))
+        dialog.size_hint = (.93, None)
+        dialog.size_hint_max_x = dp(450)
+        dialog.height = min(dp(330), Window.height * .94)
+        panel.add_widget(label(f'{difficulty}  ·  {bpm} BPM  ·  {metro.signature} × {metro.division}', color=CYAN))
+        check = self.daily_plan.lesson(key).check
+        scroll = PracticeScrollView()
+        scroll.add_widget(guide_text(check))
+        panel.add_widget(scroll)
+        def commit(result):
+            dialog.dismiss(animation=False)
+            finish(result)
+        panel.add_widget(row(button('仍需巩固', lambda: commit(False), AMBER),
+                             button('达到标准', lambda: commit(True), CYAN)))
+        panel.add_widget(row(button('返回练习', dialog.dismiss, size=12),
+                             button('只完成，不评分', lambda: commit(None), size=12)))
+        dialog.open()
 
     def toggle_timer(self):
         if not self.timer_session:
@@ -432,6 +494,18 @@ class TrainMusicApp(App):
         dialog.bind(on_dismiss=close)
         panel.add_widget(button('保存并关闭' if self.plan else '关闭', dialog.dismiss))
         dialog.open()
+
+    def open_center(self):
+        from instrument_ui.hub import PracticeCenter
+        PracticeCenter(self).open(animation=False)
+
+    def open_focus(self):
+        warmup = self.shell._warmup
+        if self.focus_view or not warmup.current or not warmup._preview or not warmup._preview.lesson:
+            return
+        self.focus_view = FocusView(self, warmup.current['id'], warmup._preview.lesson)
+        self.focus_view.open(animation=False)
+        self.refresh_metronome()
 
     def open_practice_tools(self):
         dialog, panel = self.show_dialog('节拍器')
@@ -489,9 +563,9 @@ class TrainMusicApp(App):
 
     def toggle_metronome(self):
         if self.metronome.running:
-            self.metronome.stop()
-        else:
-            self.metronome.start()
+            self.metronome.pause()
+        elif self.tuner is None:
+            self.metronome.resume()
         self.refresh_metronome()
 
     def open_tuner(self):
@@ -584,6 +658,9 @@ class TrainMusicApp(App):
             clear_reading()
 
         def start():
+            if self.recorder or self.page_coach.panel:
+                status.text = '请先结束练习录音或语音提问。'
+                return
             if self.tuner_dialog is not dialog or self.tuner is not None:
                 return
             self.metronome.stop()
@@ -636,7 +713,7 @@ class TrainMusicApp(App):
         tempo, readout, play = self.metro_display
         self.tempo_dial.value = metro.bpm
         tempo.text = f'{metro.bpm} BPM  /  {metro.signature}'
-        play.text = '停止节拍' if metro.running else '播放节拍'
+        play.text = '暂停节拍' if metro.running else '继续节拍' if metro.paused else '播放节拍'
         play.latched = metro.running
         position = metro.position()
         if position is None:
@@ -732,7 +809,7 @@ class TrainMusicApp(App):
 
     def open_deploy(self, mode=None, button=None):
         if mode is None:
-            mode = self.timer_session['mode'] if self.timer_session else self.next_mode()
+            mode = self.timer_session['mode'] if any(not i['completed'] for i in self.plan) else self.next_mode()
         PlanPopup(self, mode, button=button).open()
 
     def course_page(self):
@@ -748,6 +825,8 @@ class TrainMusicApp(App):
         self.course_content.add_widget(label(f'五阶段路线  ·  已验收 {len(done)}/{len(STAGES)}',
                                       size=18, bold=True))
         self.course_content.add_widget(label('周数仅供参考。用验收标准决定何时进入下一阶段。', color=MUTED))
+        from instrument_ui.hub import SkillTree
+        self.course_content.add_widget(button('技能树  /  今日复习',lambda: SkillTree(self).open(),CYAN))
         for index, (title, timing, focus, check) in enumerate(STAGES, 1):
             panel = card()
             panel.add_widget(label(f'{index:02d}  {title}', color=AMBER, bold=True))
@@ -846,7 +925,7 @@ class TrainMusicApp(App):
         dialog, panel = self.show_dialog(f'GUIDANCE / {exercise.name}')
         dialog.size_hint = (.9, .9)
         guide = GUIDES[exercise.key]
-        daily = self.daily_plan
+        daily = self.daily_plan if self.daily_plan and exercise.key in self.daily_plan.minutes else None
         key = exercise.key
         current = next((item['id'] for item in self.plan if not item['completed']), None)
         if key == current:
@@ -876,7 +955,7 @@ class TrainMusicApp(App):
             if key == daily.focus:
                 title += '  /  ' + ('重点巩固' if daily.weak else '今日重点')
             details.add_widget(label(title, color=CYAN, bold=True))
-        tab = lesson_tab(daily.stage, key) if daily else None
+        tab = lesson_tab(self.daily_plan.stage, key) if self.daily_plan else None
         if not tab:
             details.add_widget(label(guide.title, color=AMBER, size=13, bold=True))
         player = GuidePlayer(key, lesson=tab, metro=self.metronome)
@@ -892,13 +971,15 @@ class TrainMusicApp(App):
 
             def refresh_play(_dt=0):
                 if self.metronome.running:
-                    play_along.text = '停止节拍' + (' · 无音频输出' if self.metronome.audio_error else '')
+                    play_along.text = '暂停跟拍' + (' · 无音频输出' if self.metronome.audio_error else '')
+                elif self.metronome.paused and player.mode == 'lesson' and player._following():
+                    play_along.text = f'继续跟拍  ·  {practice.tempo.text} BPM'
                 else:
                     play_along.text = f'跟谱练习  ·  {practice.tempo.text} BPM'
 
             def play_score():
                 if self.metronome.running:
-                    self.metronome.stop()
+                    self.toggle_metronome()
                 else:
                     practice.start()
                 refresh_play()
@@ -946,10 +1027,11 @@ class TrainMusicApp(App):
         for number, step in enumerate(exercise.steps, 1):
             details.add_widget(guide_text(f'{number}. {step}'))
         details.add_widget(guide_text(f'常见问题  /  {exercise.correction}', color=AMBER))
-        details.add_widget(guide_text(f'自检：{exercise.check}', color=CYAN))
+        if not self.daily_plan or key not in PRACTICE_TARGETS:
+            details.add_widget(guide_text(f'自检：{exercise.check}', color=CYAN))
         if exercise.key in PRACTICE_TARGETS:
             section('跟拍与记录', '跟拍')
-            practice = self.exercise_practice_panel(exercise, player)
+            practice = self.exercise_practice_panel(exercise, player, dialog, scroll)
             details.add_widget(practice)
             if tab:
                 refresh_play()
@@ -957,6 +1039,7 @@ class TrainMusicApp(App):
                 dialog.bind(on_dismiss=lambda *_: play_event.cancel())
 
             def refresh_progress(*_):
+                practice.restore_beat()
                 if practice.saved and self.page != 'ai':
                     self.show(self.page, keep_scroll=True)
 
@@ -970,33 +1053,148 @@ class TrainMusicApp(App):
 
     def start_exercise_beat(self, key, bpm):
         metro = self.metronome
-        metro.stop()
-        metro.set_signature('4/4')
-        metro.accents = [1, 0, 0, 0]
-        metro.bpm, metro.division = bpm, PRACTICE_TARGETS[key].division
-        metro.start()
+        division = PRACTICE_TARGETS[key].division
+        if metro.signature != '4/4' or metro.division != division:
+            metro.stop()
+            metro.set_signature('4/4')
+            metro.division = division
+        warmup = self.shell._warmup
+        if warmup.current and warmup.current['id'] == key:
+            warmup.set_bpm(bpm)
+        else:
+            metro.set_bpm(bpm)
+        metro.resume()
         self.refresh_metronome()
 
-    def exercise_practice_panel(self, exercise, player):
+    def exercise_practice_panel(self, exercise, player, dialog, scroll):
         target = PRACTICE_TARGETS[exercise.key]
-        progress = self.store.exercise_progress().get(exercise.key)
-        latest = progress['latest'] if progress else None
+        key = exercise.key
+        base = Skill.make(key, self.daily_plan.stage if self.daily_plan else 1)
+        profiles = self.store.skill_progress(key)
         panel = card()
         panel.saved = False
         if self.daily_plan:
-            panel.add_widget(guide_text('本轮自检  /  ' + self.daily_plan.lesson(exercise.key).check, color=CYAN))
+            lesson = self.daily_plan.lesson(key)
+            panel.add_widget(guide_text(f'{lesson.title}  /  本课自检  ·  {lesson.check}', color=CYAN))
         panel.add_widget(guide_text(target.counting, color=MUTED))
         if self.store.get_day(self.day)[0] is None:
-            panel.add_widget(label('保存记录前需要选择今日计划，也可先部署 15 分钟速练。', size=12, color=MUTED))
-            panel.add_widget(button('部署今日速练计划', lambda: self.deploy('quick'), size=12))
-        if latest:
-            status = '已达标' if latest['clean'] else '待巩固'
-            panel.add_widget(label(f'上次 {latest["bpm"]} BPM · {status} · {latest["day"]}', size=12, color=CYAN))
+            panel.add_widget(label('保存记录前请先开始今日计划。', size=12, color=MUTED))
+            def begin():
+                dialog.dismiss()
+                self.deploy('quick', short=True, focus_choice=key if key != 'song' else '')
+            panel.add_widget(button('开始 15 分钟速练', begin, size=12))
+
+        def picker(text, values, option_cls=ChineseSpinnerOption):
+            return Spinner(text=text, values=values, font_name=FONT, option_cls=option_cls,
+                           size_hint_y=None, height=dp(36), background_normal='',
+                           background_color=theme.PANEL_RAISED, color=TEXT)
+
+        passage = editor('', '曲名及小节（留空使用本课）')
+        passage.multiline = False
+        passage.height = dp(40)
+        method = picker('整句', METHODS)
+        signature = picker('4/4', (*SIGNATURES, '6/4'))
+        division = picker(f'{target.division} 细分', tuple(f'{n} 细分' for n in range(1, 5)))
+        panel.add_widget(label('练习内容  /  练法、拍号与细分', size=12, color=MUTED))
+        recent = picker('选择已存片段', (), PracticeOption)
+        recent.font_size = dp(13)
+        choices = {}
+
+        def update_recent():
+            nonlocal choices
+            choices = recent_practices(profiles, base)
+            recent.values = tuple(choices)
+            recent.disabled = not choices
+            recent.text = '选择已存片段' if choices else '暂无已存片段'
+
+        def switch_to(skill):
+            restore_beat()
+            passage.text, method.text = skill.passage, skill.method
+            signature.text, division.text = skill.signature, f'{skill.division} 细分'
+            refresh_skill()
+            status.text = '已恢复练习设置，点「跟拍练习」开始。'
+            Clock.schedule_once(lambda _: scroll.scroll_to(tempo, padding=dp(52), animate=False), .1)
+
+        def recall(_, name):
+            if name in choices:
+                switch_to(choices[name])
+                recent.text = '选择已存片段'
+
+        recent.bind(text=recall)
+        update_recent()
+        panel.recent = recent
+        reset = button('回到本课', lambda: switch_to(base), BLUE, size=12)
+        reset.size_hint_x, reset.width = None, dp(80)
+        panel.add_widget(row(recent, reset))
+        panel.add_widget(passage)
+        panel.add_widget(row(method, signature, division))
+        summary = label('', color=CYAN, size=12)
+        panel.summary = summary
+        panel.add_widget(summary)
         tempo = TextInput(text=str(self.target_bpm(exercise.key)), multiline=False,
                           input_filter='int', font_name=FONT, foreground_color=CYAN,
                           background_color=theme.DISPLAY_GLASS)
         panel.tempo = tempo
-        status = label('连续两轮达到上方自检标准，再尝试加 5 BPM。', size=12, color=MUTED)
+        status = label('同一内容、同速连续两轮达标后，可选择提速。', size=12, color=MUTED)
+        note = editor('', '记录指法或卡点')
+        note.height = dp(64)
+        panel.note = note
+        drafts = {}
+        draft_skill = base
+
+        def context():
+            return dict(passage=passage.text, method=method.text, signature=signature.text,
+                        division=int(division.text[0]))
+
+        def current_skill():
+            return Skill.make(key, base.stage, **context())
+
+        def accept():
+            offered = tempo_offer(key, profiles.get(current_skill().id))
+            if offered is None:
+                return
+            tempo.text = str(offered)
+            status.text = '已填入建议速度，点「跟拍练习」开始。'
+
+        offer = button('', accept, CYAN, height=34, size=12)
+        panel.add_widget(offer)
+
+        def refresh_skill(*_, keep_speed=False):
+            nonlocal draft_skill
+            try:
+                skill = current_skill()
+            except ValueError as error:
+                summary.text = str(error)
+                offer.disabled, offer.opacity, offer.height = True, 0, 0
+                return
+            item = profiles.get(skill.id)
+            latest = item['latest'] if item else None
+            if draft_skill != skill:
+                if note.text:
+                    drafts[draft_skill] = note.text
+                note.text = drafts.pop(skill, '')
+                draft_skill = skill
+            if not keep_speed:
+                tempo.text = str(latest['bpm'] if latest else target.bpm)
+                result.text = '选择本轮自检结果'
+                status.text = '已切换练习内容，成绩独立记录。'
+            if latest:
+                summary.text = (f'最近 {latest["bpm"]} · 单次最高 {item["best"] or "—"} · '
+                                f'稳定 {item["stable"] or "—"} BPM\n'
+                                f'{latest["day"]} · {"达标" if latest["clean"] else "待巩固"}'
+                                f' · {progress_hint(latest)}')
+                memo = ' '.join(latest['note'].split())
+                if memo and memo != '首页自检':
+                    summary.text += '\n上次笔记  ·  ' + (memo[:60] + '…' if len(memo) > 60 else memo)
+            else:
+                summary.text = '新练习 · 尚无自检记录'
+            offered = tempo_offer(key, item)
+            offer.disabled, offer.opacity, offer.height = not offered, int(bool(offered)), dp(34) if offered else 0
+            if offered:
+                action = '回到稳定速度' if offered < latest['bpm'] else '试试'
+                offer.text = f'{action} {offered} BPM'
+            else:
+                offer.text = ''
 
         def selected_bpm():
             value = int(tempo.text) if tempo.text else 0
@@ -1004,19 +1202,45 @@ class TrainMusicApp(App):
                 raise ValueError('请输入 30–300 的 BPM。')
             return value
 
+        metro = self.metronome
+        previous_beat = None
+
+        def restore_beat(*_):
+            nonlocal previous_beat
+            if previous_beat is not None:
+                metro.stop()
+                metro.bpm, metro.signature, metro.division, metro.accents = previous_beat
+                previous_beat = None
+                self.refresh_metronome()
+
+        panel.restore_beat = restore_beat
+
         def start():
+            nonlocal previous_beat
             try:
                 bpm = selected_bpm()
+                skill = current_skill()
             except ValueError as error:
                 status.text = str(error)
                 return
             if self.tuner is not None:
                 status.text = '请先关闭麦克风调音，再播放节拍。'
                 return
-            self.start_exercise_beat(exercise.key, bpm)
-            if player.lesson:
-                player.select_mode('lesson')
-            status.text = f'已设置 {bpm} BPM · 4/4 · 每拍 {target.division} 音'
+            if skill == base:
+                restore_beat()
+                self.start_exercise_beat(exercise.key, bpm)
+                if player.lesson:
+                    player.select_mode('lesson')
+            else:
+                if previous_beat is None:
+                    previous_beat = metro.bpm, metro.signature, metro.division, metro.accents[:]
+                metro.stop()
+                metro.set_signature(signature.text)
+                metro.bpm, metro.division = bpm, int(division.text[0])
+                if player.playing:
+                    player.toggle()
+                metro.start()
+            status.text = f'已设置 {bpm} BPM · {signature.text} · {division.text}'
 
         def stop():
             self.metronome.stop()
@@ -1025,13 +1249,14 @@ class TrainMusicApp(App):
         panel.start = start
         panel.add_widget(row(label('BPM', color=CYAN), tempo, button('跟拍练习', start, AMBER, size=12)))
         panel.add_widget(button('停止节拍', stop, size=12))
-        result = Spinner(text='选择本轮自检结果', values=('达到自检标准', '仍需巩固'),
-                         font_name=FONT, option_cls=ChineseSpinnerOption,
-                         size_hint_y=None, height=dp(36), background_normal='',
-                         background_color=theme.PANEL_RAISED, color=TEXT)
+        result = picker('选择本轮自检结果', ('达到自检标准', '仍需巩固'))
+        panel.result = result
+        panel.passage, panel.method = passage, method
+        panel.signature, panel.division = signature, division
+        for control in (passage, method, signature, division):
+            control.bind(text=refresh_skill)
+        refresh_skill(keep_speed=True)
         panel.add_widget(result)
-        note = editor('', '记录曲名、小节、指法或卡点，方便下次使用相同内容比较速度')
-        note.height = dp(64)
         panel.add_widget(note)
 
         def save():
@@ -1039,13 +1264,17 @@ class TrainMusicApp(App):
                 bpm = selected_bpm()
                 if result.text not in result.values:
                     raise ValueError('请先选择本轮自检结果。')
-                self.store.record_attempt(self.day, exercise.key, bpm,
-                                          result.text == result.values[0], note.text)
+                skill = self.store.record_attempt(self.day, key, bpm, result.text == result.values[0],
+                                                  note.text, **context())
             except ValueError as error:
                 status.text = str(error)
                 return
             status.text = f'已保存 {bpm} BPM · {result.text}，可在复盘中查看。'
-            self.tempo_overrides.pop(exercise.key, None)
+            profiles.update(self.store.skill_progress(key))
+            update_recent()
+            refresh_skill(keep_speed=True)
+            if skill == base:
+                self.tempo_overrides.pop(key, None)
             panel.saved = True
             result.text = '选择本轮自检结果'
             note.text = ''
@@ -1057,29 +1286,33 @@ class TrainMusicApp(App):
     def history_page(self, content):
         history = self.entries
         content.add_widget(label('练习复盘', size=18, bold=True))
-        completed = sum(day['done'] == len(EXERCISES) for day in history)
+        def browse():
+            from instrument_ui.studio import TakeBrowser
+            TakeBrowser(self).open(animation=False)
+        content.add_widget(button('录音回听  /  本地录音', browse, CYAN))
+        from instrument_ui.hub import WeeklyReport
+        content.add_widget(button('能力周报与下周计划', lambda: WeeklyReport(self).open(), BLUE))
+        completed = sum(day['total'] > 0 and day['done'] == day['total'] for day in history)
         total = sum(self.store.elapsed(day) for day in history)
-        content.add_widget(label(f'{len(history)} 天已部署  /  {completed} 天全部完成  /  共计 {total // 60} 分钟',
+        content.add_widget(label(f'{len(history)} 天有计划  /  {completed} 天全部完成  /  共计 {total // 60} 分钟',
                                        color=CYAN))
         stats = self.store.statistics(self.day)
         content.add_widget(label(f'连续 {stats["streak"]} 天  /  本周 {stats["week_days"]} 天'
                                       f'  /  本周 {stats["week_seconds"] // 60} 分钟', color=BLUE, size=12))
-        progress = self.store.exercise_progress()
+        progress = self.store.skill_progress()
         speed_panel = card()
-        speed_panel.add_widget(label('稳定速度记录', bold=True))
-        speed_panel.add_widget(label('速度由练习后的自检记录统计。比较时请使用相同片段、拍号和音符密度。', size=12, color=MUTED))
-        for exercise in EXERCISES:
-            item = progress.get(exercise.key)
-            if item:
-                best = f'{item["best"]} BPM' if item['best'] else '尚未达标'
-                gain = f' · 较首次 {item["best"] - item["first"]:+d}' if item['best'] else ''
-                speed_panel.add_widget(label(f'{exercise.name}  /  {best}{gain}  /  {item["count"]} 轮', color=CYAN, size=12))
+        speed_panel.add_widget(label('技能档案  /  BPM', bold=True))
+        speed_panel.add_widget(label('稳定速度取最近一次同内容、同速连续两轮达标的速度。', size=12, color=MUTED))
+        for item in sorted(progress.values(), key=lambda p: p['latest']['id'], reverse=True):
+            latest = item['latest']
+            speed_panel.add_widget(label(attempt_title(latest), color=CYAN, size=13))
+            speed_panel.add_widget(label(f'最近 {latest["bpm"]} · 单次最高 {item["best"] or "—"} · '
+                                         f'稳定 {item["stable"] or "—"} · {item["count"]} 轮', size=12))
         if not progress:
             speed_panel.add_widget(label('打开一项练习，跟拍后保存本轮结果，进步会记录在这里。', color=MUTED))
-        names = {exercise.key: exercise.name for exercise in EXERCISES}
         for attempt in self.store.recent_attempts(5):
             result = '达标' if attempt['clean'] else '待巩固'
-            speed_panel.add_widget(label(f'{attempt["day"]} · {names[attempt["exercise"]]} · '
+            speed_panel.add_widget(label(f'{attempt["day"]} · {attempt_title(attempt)} · '
                                          f'{attempt["bpm"]} BPM · {result}', size=11, color=MUTED))
             if attempt['note']:
                 speed_panel.add_widget(label(attempt['note'], size=12))
@@ -1098,12 +1331,14 @@ class TrainMusicApp(App):
                              button('下一周', lambda: self.change_week(1))))
         content.add_widget(panel)
         if not history:
-            content.add_widget(label('还没有练习记录。部署今日计划后会出现在这里。', color=MUTED))
+            content.add_widget(label('还没有练习记录。开始今日练习后会出现在这里。', color=MUTED))
         for day in history:
             panel = card()
             mode = minutes_for(day['mode'])
-            panel.add_widget(label(f"{day['day']}  ·  计划 {mode} 分钟  ·  {day['done']}/{len(EXERCISES)} 项  ·  "
-                                   f'{duration(self.store.elapsed(day))}', color=CYAN, bold=True))
+            panel.add_widget(label(f"{day['day']}  ·  本轮 {mode} 分钟  ·  "
+                                   f"{day['current_done']}/{day['current_total']} 项", color=CYAN, bold=True))
+            finished = day['previous_rounds'] + int(0 < day['current_total'] == day['current_done'])
+            panel.add_widget(label(f'当天完成 {finished} 轮  ·  累计 {duration(self.store.elapsed(day))}', size=12))
             if day['note']:
                 panel.add_widget(label(day['note'], color=MUTED))
             content.add_widget(panel)
@@ -1118,6 +1353,18 @@ class TrainMusicApp(App):
         if self.coach_closed:
             return
         self.coach_closed = True
+        if self.lab:
+            self.lab.dismiss(animation=False)
+        if self.active_tool:
+            self.active_tool.dismiss(animation=False)
+        if self.focus_view:
+            self.focus_view.dismiss(animation=False)
+        if self.recorder:
+            self.recorder.close(discard=True)
+        if self.take_browser:
+            self.take_browser.dismiss(animation=False)
+        if self.draft:
+            self.recordings.delete(self.draft)
         self.shell.safe_area.close()
         if self.listening:
             self.listening.stop()
@@ -1139,6 +1386,14 @@ class TrainMusicApp(App):
             self.shell.safe_area.refresh()
 
     def on_pause(self):
+        if self.lab:
+            self.lab.cancel()
+        if self.active_tool:
+            self.active_tool.pause_media()
+        if self.focus_view and self.recorder:
+            self.focus_view.finish_capture(review=False)
+        if self.take_browser:
+            self.take_browser.stop_audio()
         if self.listening:
             self.listening.stop()
         if platform != 'android' and self.page_coach.panel:

@@ -148,8 +148,12 @@ class CheckApp(TrainMusicApp):
         return scroll
 
     def exercise_bounds(self, popup, exercise):
-        expected = [GUIDES[exercise.key].detail, *(f'{number}. {step}' for number, step in enumerate(exercise.steps, 1)),
-                    f'自检：{exercise.check}']
+        expected = [GUIDES[exercise.key].detail, *(f'{number}. {step}' for number, step in enumerate(exercise.steps, 1))]
+        if self.daily_plan and exercise.key in PRACTICE_TARGETS:
+            lesson = self.daily_plan.lesson(exercise.key)
+            expected.append(f'{lesson.title}  /  本课自检  ·  {lesson.check}')
+        else:
+            expected.append(f'自检：{exercise.check}')
         if exercise.key in PRACTICE_TARGETS:
             expected.append(PRACTICE_TARGETS[exercise.key].counting)
         return self.guide_bounds(popup, expected)
@@ -193,6 +197,584 @@ class CheckApp(TrainMusicApp):
         assert self.daily_plan.total == 30 and cover.locked
         self.capture('home-next-round')
         self.check('redeploy after completion')
+
+    def focus_checks(self):
+        def press(code):
+            Window.dispatch('on_keyboard', code, 0, '', [])
+            Window.dispatch('on_key_up', code, 0)
+
+        for page in ('archive', 'today'):
+            visible_click(self.shell._nav_keys[page])
+            yield .35
+            assert self.shell.sm.current == self.page == page
+        self.check('text navigation switches the same pages as the rotary dial')
+        self.deploy('quick')
+        yield .55
+        warmup = self.shell._warmup
+        assert warmup.focus_button.disabled
+        self.toggle_item('setup')
+        yield .35
+        warmup.set_bpm(55)
+        metro = self.metronome
+        metro.count_in = True
+        self.toggle_metronome()
+        initial = self.timer_session['active_since']
+        stream = metro.stream
+        yield .3
+        self.capture('focus-entry')
+        for i in range(3):
+            visible_click(warmup.focus_button)
+            yield .18
+            view = self.focus_view
+            assert view and metro.running and metro.bpm == 55 and metro.stream is stream
+            assert view.sheet.active == warmup._preview.active
+            if i == 0:
+                assert view.sheet.active is None and '预备拍' in view.cue.text
+            if i == 1:
+                press(27)
+            else:
+                visible_click(key(view, '返回'))
+            yield .2
+            assert self.focus_view is None and metro.running and metro.stream is stream
+            assert self.timer_session['active_since'] == initial and self.store.day_attempts(self.day) == []
+        self.check('three focus round trips preserve timer, stream, tempo and attempts')
+        self.toggle_metronome()
+        paused = metro.position()
+        visible_click(warmup.focus_button)
+        yield .35
+        view = self.focus_view
+        assert metro.paused and metro.position() == paused
+        press(275)
+        assert metro.bpm == warmup.bpm == 56 and metro.paused
+        press(274)
+        assert metro.bpm == 55
+        visible_click(view.timer)
+        assert self.timer_session['active_since'] is None
+        press(32)
+        assert metro.running and self.timer_session['active_since'] is None
+        yield .15
+        visible_click(view.timer)
+        assert self.timer_session['active_since'] is not None and metro.running
+        metro.stop()
+        metro.count_in = False
+        visible_click(view.play)
+        yield .35
+        assert view.sheet.active is not None
+        self.capture('focus-desktop')
+        visible_click(key(view, '按键'))
+        yield .2
+        keys = view.keys_dialog
+        self.capture('focus-keys')
+        visible_click(keys.keys['play'])
+        press(280)
+        visible_click(key(keys, '保存'))
+        yield .2
+        press(280)
+        assert metro.paused
+        press(27)
+        yield .2
+        visible_click(warmup.focus_button)
+        yield .25
+        view = self.focus_view
+        press(280)
+        assert metro.running
+        self.check('independent timer, count-in, keyboard and saved pedal binding')
+        for size, name in [((360, 800), 'portrait'), ((800, 360), 'landscape')]:
+            Window.size = size
+            yield .55
+            assert view.sheet.active == warmup._preview.active
+            assert view.sheet.height > dp(135)
+            for widget in [view.play, view.timer, view.slower, view.faster, view.sheet, key(view, '返回')]:
+                assert widget.x >= 0 and widget.y >= 0
+                assert widget.right <= view.right+1 and widget.top <= view.top+1
+            self.capture('focus-' + name)
+        press(32)
+        paused = metro.position()
+        press(27)
+        Window.size = (800, 600)
+        yield .5
+        self.open_exercise(EXERCISES[1])
+        yield .4
+        player = next(w for w in descendants(self.dialog()) if isinstance(w, GuidePlayer))
+        assert metro.position() == paused and player.sheet.active == warmup._preview.active
+        self.close_dialogs()
+        metro.stop()
+        self.check('portrait and landscape controls, paused position in exercise details')
+        Window.size = (360, 800)
+        yield .4
+        for page in ('history', 'today'):
+            visible_click(self.shell._nav_keys[page])
+            yield .35
+            assert self.shell.sm.current == self.page == page
+        self.toggle_item('picking')
+        yield .35
+        metro.set_signature('3/4')
+        visible_click(warmup.focus_button)
+        yield .3
+        view = self.focus_view
+        assert view.play.text == '切换跟谱'
+        visible_click(view.play)
+        yield .4
+        assert metro.division == 2 and metro.signature == '4/4' and metro.running
+        assert view.sheet._columns == 8
+        self.capture('focus-rhythm')
+        Window.dispatch('on_keyboard', 32, 0, '', [])
+        Window.dispatch('on_keyboard', 32, 0, '', [])
+        assert metro.paused
+        Window.dispatch('on_key_up', 32, 0)
+        press(27)
+        self.toggle_item('rhythm')
+        yield .35
+        assert not metro.paused and metro.division == 1
+        visible_click(warmup.focus_button)
+        yield .25
+        assert self.focus_view.key == 'chords'
+        press(32)
+        yield .25
+        self.capture('focus-chords')
+        press(27)
+        metro.stop()
+        self.check('mobile navigation, 4/4 sync, key repeat and eight-column chord tab')
+
+    def release_checks(self):
+        from array import array
+        from unittest.mock import patch
+        from instrument_ui.hub import PracticeCenter, SpeedSession, WeeklyReport, SkillTree, ChordMinute
+        from instrument_ui.songs import Songs, SongEditor, SectionPractice
+        from instrument_ui.lab import ListeningLab
+        from instrument_ui.migration import Migration
+        from lab_audio import Route,Probe
+        from performance import targets
+        from practice_backup import create_backup
+        from training_store import Journal
+        from practice_loops import Clip,LoopPlan
+        from tuner import frequency
+        def simulate(job):
+            # Input and output start at the same frame. Only short isolated test tones.
+            data=array('h',[0])*(len(job.pcm)//2)
+            if len(data)==144000:
+                for time in (1.,1.5,2.):
+                    start=round((time+.075)*48000)
+                    data[start:start+240]=array('h',[3500])*240
+            else:
+                for j,t in enumerate(targets(LoopPlan(Clip.whole(1,'picking'),60,1))):
+                    start=round((t.time+.075+(.075 if j==1 else 0))*48000)
+                    data[start:start+12000]=array('h',(round(8000*math.sin(i*math.tau*frequency(t.midi)/48000)) for i in range(12000)))
+            job.push(data.tobytes())
+        self.capture('release-home')
+        visible_click(self.shell.center_key)
+        yield .35
+        center=self.dialog(PracticeCenter)
+        self.capture('release-center')
+        route=Route('模拟麦克风',(1,2),'测试音箱','USB')
+        with patch('instrument_ui.lab.routes',return_value=[route]),patch.object(Probe,'desktop',simulate):
+            visible_click(key(center,'单音与节奏'))
+            yield .3
+            lab=self.dialog(ListeningLab)
+            visible_click(key(lab,'开始校准'))
+            for i in range(30):
+                yield .15
+                if lab.cal.read(route):
+                    break
+            assert lab.cal.read(route)['delay']==75
+            self.capture('release-calibration')
+            click(key(lab,'开始实测'))
+            for _ in range(40):
+                yield .15
+                if any('偏晚' in getattr(w,'text','') for w in descendants(lab)):
+                    break
+            assert '偏晚' in ''.join(w.text for w in descendants(lab) if isinstance(w,Label))
+            self.capture('release-single')
+            click(key(lab,'加入本地周报'))
+            assert len(self.journal.items('log'))==1 and not self.store.day_attempts(self.day)
+            lab.dismiss(animation=False)
+            self.check('device calibration and signed onset errors using simulated duplex input')
+        yield .2
+        click(key(center,'速度突破'))
+        yield .3
+        speed=self.dialog(SpeedSession)
+        click(key(speed,'开始训练'))
+        yield .45
+        assert self.metronome.running and speed.fast.disabled
+        speed.dismiss(animation=False)
+        assert not self.metronome.running
+        click(key(center,'一分钟换和弦'))
+        yield .3
+        minute=self.dialog(ChordMinute)
+        minute.start()
+        minute.count.text='35'
+        minute.end-=61
+        minute.save()
+        minute.dismiss(animation=False)
+        click(key(center,'技能树'))
+        yield .35
+        tree=self.dialog(SkillTree)
+        tree.mark('单弦同步',True)
+        yield .2
+        assert self.journal.get('skill','单弦同步')['passed']
+        self.capture('release-skills')
+        tree.dismiss(animation=False)
+        self.check('speed intervals, chord changes, skill review dates')
+        Window.size=(360,800)
+        yield .5
+        self.capture('release-center-portrait')
+        visible_click(key(center,'我的曲目'))
+        yield .35
+        songs=self.dialog(Songs)
+        songs.name.text='曲目一'
+        visible_click(key(songs,'新建曲目'))
+        yield .3
+        editor=self.dialog(SongEditor)
+        editor.name.text='换弦练习'
+        editor.first.text,editor.last.text='5','8'
+        editor.bpm.text='65'
+        self.capture('release-song')
+        visible_click(key(editor,'保存新段落'))
+        yield .35
+        section=self.dialog(SectionPractice)
+        section.note.text='放松右手'
+        section.assign()
+        section.grade(True)
+        assert self.journal.assigned()['first']==5
+        section.dismiss(animation=False)
+        editor.dismiss(animation=False)
+        songs.dismiss(animation=False)
+        self.check('mobile song editor, named passage, note and daily assignment')
+        yield .3
+        click(key(center,'本周复盘与下周计划'))
+        yield .3
+        weekly=self.dialog(WeeklyReport)
+        self.capture('release-report')
+        assert weekly.report.metrics
+        weekly.propose()
+        yield .3
+        popup=self.dialog()
+        click(key(popup,'不采用'))
+        yield .35
+        assert self.pending_plan is None and self.daily_plan is None
+        weekly.propose()
+        yield .35
+        click(key(self.dialog(),'下轮采用'))
+        yield .35
+        assert self.pending_plan and self.shell._warmup.planner.plan.total==30
+        weekly.dismiss(animation=False)
+        self.check('weekly evidence, decline without writes and opt-in plan preview')
+        yield .4
+        click(key(center,'备份与恢复'))
+        yield .4
+        migration=self.dialog(Migration)
+        source=create_backup(Path(self.user_data_dir),Path(self.user_data_dir)/'sample.zip')
+        self.journal.save_song('临时曲目',100,[])
+        migration.preview(source)
+        yield .35
+        self.capture('release-restore')
+        visible_click(migration.confirm)
+        yield .45
+        assert len(Journal(self.user_data_dir).items('song'))==1 and not self.timer_session
+        self.close_dialogs()
+        self.check('portable restore from preview keeps timer state and selected section')
+        yield .4
+        self.deploy('quick',short=True,focus_choice='picking')
+        yield .35
+        self.toggle_item('setup')
+        self.toggle_item('picking')
+        yield .4
+        assert key(self.shell._warmup,'练习段落  ·  换弦练习')
+        self.capture('release-song-today')
+        self.check('15-minute round reaches the restored song section')
+        song=self.journal.save_song('看谱检查',60,[dict(name='单音测试',events=[[0,1,64,2,5],[4,1,64,1,0]])])
+        segment=self.journal.section(song['id'],'两小节测试',1,2,60)
+        panel=SectionPractice(self,segment)
+        panel.open(animation=False)
+        yield .35
+        assert panel.sheet.lesson.columns[0].notes==((2,5),)
+        panel.turn(1)
+        assert panel.sheet.lesson.bar==2 and panel.sheet.lesson.columns[0].notes==((1,0),)
+        panel.play('节拍')
+        yield .35
+        with patch.object(self.metronome,'elapsed_beats',return_value=4.1):
+            yield .22
+            assert panel.sheet.lesson.bar==2 and panel.sheet.active==0
+            self.capture('release-song-tab')
+        panel.pause_media()
+        panel.assign()
+        panel.assign()
+        assert not self.journal.assigned() and self.journal.get('section',segment['id'])
+        panel.dismiss(animation=False)
+        self.check('section tab follows the beat and removal keeps its song and section')
+
+    def studio_checks(self):
+        from unittest.mock import patch
+        from instrument_ui.studio import LoopEditor, TakeBrowser
+        from practice_recordings import RecordingLibrary
+
+        def fake_input(stop, emit):
+            while not stop.is_set():
+                emit(bytes(4800))
+                stop.wait(.05)
+
+        self.deploy('quick', short=True, focus_choice='chords')
+        yield .6
+        self.toggle_item('setup')
+        yield .3
+        self.open_focus()
+        yield .3
+        view = self.focus_view
+        visible_click(view.loop_key)
+        yield .25
+        editor = self.dialog(LoopEditor)
+        editor.a.text, editor.b.text = editor.beats[2], editor.beats[5]
+        editor.bpm.text = '240'
+        editor.count.text = editor.count.values[0]
+        editor.step.text = '每轮 +5'
+        editor.note.text = '提前准备 Am'
+        click(key(editor, '加入下次'))
+        yield .25
+        assert view.saved_marker[1] == '提前准备 Am'
+        self.capture('studio-editor')
+        visible_click(key(editor, '开始循环'))
+        yield .45
+        metro = self.metronome
+        assert metro.running and view.sheet.active in range(2, 6)
+        visible_click(view.play)
+        yield .25
+        position = metro.position()
+        assert metro.paused
+        yield .3
+        assert metro.position() == position
+        visible_click(view.play)
+        yield .3
+        self.capture('studio-loop')
+        for _ in range(32):
+            if view.finished:
+                break
+            yield .2
+        assert view.finished and not metro.running and not self.store.day_attempts(self.day)
+        self.check('cross-bar four-pass tempo ramp pauses, resumes and finishes without grading')
+        visible_click(view.whole_key)
+        yield .25
+        assert not view.loop and view.sheet.selection is None
+        visible_click(view.loop_key)
+        yield .25
+        editor = self.dialog(LoopEditor)
+        click(editor.load_key)
+        assert editor.selection() == view.saved_marker[0]
+        editor.repeats.text = '1 轮'
+        editor.step.text = '固定速度'
+        visible_click(key(editor, '应用选段'))
+        yield .3
+        visible_click(view.grade_key)
+        yield .25
+        grade = self.dialog()
+        grade.note.text = '只练中间四拍'
+        visible_click(key(grade, '仍需巩固'))
+        yield .25
+        assert len(self.store.day_attempts(self.day)) == 1
+        assert 'chords' not in self.store.exercise_progress()
+        self.check('whole-phrase reset, saved reminder and isolated partial self-check')
+        Window.size = (360, 800)
+        yield .4
+        with patch('practice_recordings._desktop_input', side_effect=fake_input), \
+                patch('practice_recordings.input_device', return_value='模拟麦克风'), \
+                patch('instrument_ui.studio.input_device', return_value='模拟麦克风'):
+            visible_click(view.record_key)
+            yield .3
+            browser = self.dialog(TakeBrowser)
+            browser.permission(False)
+            assert not self.recorder and '权限' in browser.status.text
+            self.check('permission denial leaves the metronome and self-check available')
+            for n in range(2):
+                visible_click(key(browser, '开始录音并跟拍'))
+                yield .4
+                assert self.recorder and self.recorder.ready.is_set()
+                if not n:
+                    self.capture('studio-recording')
+                for _ in range(20):
+                    if not self.recorder:
+                        break
+                    yield .15
+                yield .35
+                browser = self.dialog(TakeBrowser)
+                assert self.draft and self.draft.seconds > .2 and not self.recorder
+                visible_click(key(browser, '保存录音'))
+                yield .35
+                assert not self.draft and len(self.recordings.takes()) == n+1
+            self.capture('studio-compare')
+            assert browser.other and browser.selected.comparable(browser.other)
+            for control, take in ((browser.a_key, browser.selected), (browser.b_key, browser.other)):
+                visible_click(control)
+                yield .15
+                assert browser.playing == take and browser.sound
+            browser.dismiss(animation=False)
+            assert not browser.sound
+            self.check('simulated microphone, automatic stop and switchable A/B playback at portrait width')
+        for _ in range(2):
+            visible_click(view.grade_key)
+            yield .25
+            grade = self.dialog()
+            assert grade.bpm.text == '240'
+            visible_click(key(grade, '达到标准'))
+            yield .25
+        visible_click(view.loop_key)
+        yield .3
+        editor = self.dialog(LoopEditor)
+        assert not editor.offer.disabled and editor.bpm.text == '240'
+        visible_click(editor.offer)
+        yield .25
+        assert editor.bpm.text == '245'
+        editor.connect.text = '接回整句'
+        self.capture('studio-portrait')
+        visible_click(key(editor, '开始循环'))
+        yield .35
+        assert view.loop and view.loop.bpm == 245
+        for _ in range(18):
+            if not view.loop:
+                break
+            yield .15
+        assert view.loop is None and metro.running and metro.bpm == 50
+        assert len(self.store.day_attempts(self.day)) == 3
+        self.check('manual two-pass suggestion, explicit acceptance and automatic whole phrase at original tempo')
+        metro.stop()
+        view.leave()
+        yield .3
+        self.recordings = RecordingLibrary(self.user_data_dir)
+        self.show('history')
+        yield .5
+        click(key(self.shell, '录音回听  /  本地录音'))
+        yield .3
+        browser = self.dialog(TakeBrowser)
+        surviving = browser.other
+        click(browser.remove_key)
+        assert len(self.recordings.takes()) == 2
+        click(browser.remove_key)
+        yield .3
+        assert self.recordings.takes() == [surviving]
+        assert self.recordings.reminder(view.whole)[1] == '提前准备 Am'
+        assert self.store.day_attempts(self.day)[-1]['note'] == '只练中间四拍'
+        self.close_dialogs()
+        self.check('reopened take library, confirmed deletion keeps the other take, reminder and self-check')
+
+    def adaptive_checks(self):
+        home = self.shell._warmup.planner
+        visible_click(home.quick)
+        yield .35
+        assert home.short and home.mode == 'quick'
+        home.picker.text = '重点 · 和弦'
+        yield .3
+        assert home.plan.minutes == {'setup': 2, 'chords': 8, 'song': 5}
+        self.capture('adaptive-plan')
+        visible_click(key(home, '开始练习'))
+        yield .65
+        assert self.shell._task_card._count.text == '0/3'
+        self.check('15-minute preview matches deployed three-task plan')
+        warmup = self.shell._warmup
+        click(key(warmup, '正好'))
+        yield .25
+        self.open_exercise(EXERCISES[2])
+        yield .35
+        self.close_dialogs()
+        yield .2
+        self.open_exercise(warmup.current['exercise'])
+        yield .4
+        popup = self.dialog()
+        panel = next(w for w in descendants(popup) if hasattr(w, 'passage'))
+        scroll = next(w for w in descendants(popup) if isinstance(w, PracticeScrollView))
+        save = key(panel, '保存本轮记录')
+        panel.tempo.text = '60'
+        for i in range(2):
+            panel.result.text = '达到自检标准'
+            click(save)
+            yield .25
+            assert panel.tempo.text == '60'
+            if i == 0:
+                assert '再以 60 BPM 达标 1 轮' in panel.summary.text
+        offer = key(panel, '试试 65 BPM')
+        scroll.scroll_to(offer, padding=dp(8), animate=False)
+        yield .25
+        self.capture('adaptive-suggestion')
+        visible_click(offer)
+        assert panel.tempo.text == '65'
+        panel.method.text = '换位'
+        assert panel.tempo.text == '50'
+        panel.passage.text = '个人片段 1'
+        panel.signature.text, panel.division.text = '3/4', '2 细分'
+        panel.tempo.text = '75'
+        panel.note.text = '换指时留意第一拍'
+        panel.start()
+        assert (self.metronome.bpm, self.metronome.signature, self.metronome.division) == (75, '3/4', 2)
+        panel.result.text = '仍需巩固'
+        click(save)
+        yield .2
+        assert len(self.store.day_attempts(self.day)) == 3
+        click(key(panel, '回到本课'))
+        assert not panel.passage.text and panel.tempo.text == '60' and panel.method.text == '整句'
+        assert '换指时' not in panel.summary.text
+        panel.passage.text = '个人片段 1'
+        for bpm, result in [('68', '达到自检标准'), ('68', '达到自检标准'), ('73', '仍需巩固')]:
+            panel.tempo.text = bpm
+            panel.result.text = result
+            click(save)
+            yield .15
+        assert panel.tempo.text == '73'
+        click(key(panel, '回到稳定速度 68 BPM'))
+        assert panel.tempo.text == '68' and len(self.store.day_attempts(self.day)) == 6
+        self.check('first-pass hint and optional fallback to the same skill’s stable tempo')
+        self.close_dialogs()
+        yield .4
+        assert warmup.bpm == self.metronome.bpm == 60, (warmup.bpm, self.metronome.bpm)
+        assert self.metronome.signature == '4/4'
+        Window.size = (360, 800)
+        yield .4
+        self.open_exercise(warmup.current['exercise'])
+        yield .45
+        popup = self.dialog()
+        panel = next(w for w in descendants(popup) if hasattr(w, 'passage'))
+        scroll = next(w for w in descendants(popup) if isinstance(w, PracticeScrollView))
+        scroll.scroll_to(panel.recent, padding=dp(24), animate=False)
+        yield .25
+        assert len(panel.recent.values) == 2
+        panel.note.text = '本课未保存的笔记'
+        visible_click(panel.recent)
+        yield .25
+        self.capture('adaptive-variants')
+        visible_click(key(Window, panel.recent.values[1]))
+        yield .35
+        assert (panel.passage.text, panel.tempo.text, panel.method.text) == ('个人片段 1', '75', '换位')
+        assert (panel.signature.text, panel.division.text) == ('3/4', '2 细分')
+        assert '换指时留意第一拍' in panel.summary.text
+        assert panel.note.text == '' and panel.result.text not in panel.result.values
+        assert not self.metronome.running and len(self.store.day_attempts(self.day)) == 6
+        self.capture('adaptive-recall')
+        click(key(panel, '回到本课'))
+        yield .2
+        assert panel.note.text == '本课未保存的笔记'
+        assert panel.tempo.text == '60' and not panel.passage.text
+        self.close_dialogs()
+        yield .35
+        self.check('same-name variants reopen with their own meter, speed, method and note on narrow screens')
+        visible_click(key(warmup, '正好'))
+        yield .3
+        assert len(self.store.day_attempts(self.day)) == 6
+        assert self.store.feedback(self.day)['chords'] == '正好'
+        self.check('two clean passes, explicit speed acceptance and separate custom passage')
+        Window.size = (360, 800)
+        yield .45
+        visible_click(key(warmup, '很轻松'))
+        yield .4
+        self.capture('adaptive-assess')
+        visible_click(key(self.dialog(), '只完成，不评分'))
+        yield .45
+        assert self.shell._task_card._count.text == '3/3'
+        assert self.timer_session['active_since'] is None and len(self.store.day_attempts(self.day)) == 6
+        self.close_dialogs()
+        yield .3
+        self.show('history')
+        yield .45
+        self.capture('adaptive-history')
+        self.show('today')
+        yield .4
+        self.check('no duplicate attempts, ungraded completion, report and skill history')
+        yield from self.next_round_checks(self.shell, self.shell._deployment_cover, warmup)
 
     def practice_checks(self):
         self.deploy('quick')
@@ -248,12 +830,12 @@ class CheckApp(TrainMusicApp):
         self.capture('home-empty-portrait')
         Window.size = (1200, 900)
         yield .6
-        click(key(cover, '顺序部署'))
+        click(key(cover, '按模板练'))
         yield .3
         popup = self.dialog(PlanPopup)
         assert popup.sequential and popup.slider.value == 120
         popup.slider.value = 15
-        click(key(popup, 'EXECUTE / 确认部署'))
+        click(key(popup, '确认计划'))
         yield .7
         assert self.timer_session['mode'] == 'quick' and len(self.plan) == 6
         assert cover.locked
@@ -363,10 +945,12 @@ class CheckApp(TrainMusicApp):
         yield .3
         assert warmup.bpm == 72
         click(key(warmup, '太吃力'))
+        yield .25
+        click(key(self.dialog(), '仍需巩固'))
         yield .5
         attempt = self.store.day_attempts(self.day)[0]
         assert attempt['bpm'] == 72 and not attempt['clean']
-        assert '太吃力' in attempt['note'] and self.metronome.division == 2
+        assert self.store.feedback(self.day)['picking'] == '太吃力' and self.metronome.division == 2
         assert shell._task_card._count.text == '2/6'
         self.check('countdown transport, direct metronome controls and self-assessment persistence')
         x, bottom, top = cover._rail()
@@ -377,7 +961,7 @@ class CheckApp(TrainMusicApp):
         cover.on_touch_up(touch)
         yield .7
         assert not cover.locked
-        click(key(cover, '修改模板'))
+        click(key(cover, '编辑模板'))
         yield .35
         popup = self.dialog(PlanPopup)
         self.capture('template-edit')
@@ -386,7 +970,7 @@ class CheckApp(TrainMusicApp):
         popup.confirm()
         assert self.store.sequence('standard')[0].key == 'picking'
         popup.dismiss(animation=False)
-        click(key(cover, '手选部署'))
+        click(key(cover, '自选顺序'))
         yield .25
         popup = self.dialog(PlanPopup)
         popup.slider.value = 45
@@ -412,7 +996,8 @@ class CheckApp(TrainMusicApp):
         popup = self.dialog()
         self.exercise_bounds(popup, EXERCISES[1])
         self.capture('exercise')
-        result = next(widget for widget in descendants(popup) if isinstance(widget, Spinner))
+        result = next(widget for widget in descendants(popup)
+                      if isinstance(widget, Spinner) and '仍需巩固' in widget.values)
         result.text = result.values[0]
         inputs = [widget for widget in descendants(popup) if isinstance(widget, TextInput)]
         next(widget for widget in inputs if widget.input_filter == 'int').text = '65'
@@ -428,7 +1013,7 @@ class CheckApp(TrainMusicApp):
         click(key(popup, '保存本轮记录'))
         self.close_dialogs()
         yield .35
-        assert warmup.bpm == self.metronome.bpm == 55, (warmup.bpm, self.metronome.bpm)
+        assert warmup.bpm == self.metronome.bpm == 50, (warmup.bpm, self.metronome.bpm)
         self.check('task notes and detailed practice recording')
         self.show('history')
         yield .5
@@ -649,10 +1234,22 @@ class CheckApp(TrainMusicApp):
         self.close_dialogs()
         self.check('shared page dial and AI settings')
         self.show('today')
-        yield .5
+        for _ in range(12):
+            yield .2
+            if not shell.sm.transition.is_active:
+                break
         assert not shell.sm.transition.is_active
-        while warmup.current:
+        for _ in self.plan:
+            if not warmup.current:
+                break
             click(key(warmup, '正好'))
+            yield .25
+            if any(isinstance(w, ModalView) for w in Window.children):
+                popup = self.dialog()
+                skip = next((w for w in descendants(popup) if getattr(w, 'text', '') == '只完成，不评分'), None)
+                if skip:
+                    click(skip)
+                    yield .25
         yield .4
         assert all(self.store.get_day(self.day)[1].values())
         assert self.timer_session['active_since'] is None
@@ -775,6 +1372,14 @@ class CheckApp(TrainMusicApp):
         result = {'checks': self.checks, 'failure': self.failure, 'database': 'temporary',
                   'reference': 'fitness-original current UI', 'screenshots': self.screenshots}
         report = 'coach-check.json' if '--coach-only' in sys.argv else 'desktop-check.json'
+        if '--release-only' in sys.argv:
+            report = 'release-check.json'
+        if '--studio-only' in sys.argv:
+            report = 'studio-check.json'
+        if '--focus-only' in sys.argv:
+            report = 'focus-check.json'
+        if '--adaptive-only' in sys.argv:
+            report = 'adaptive-check.json'
         if '--practice-only' in sys.argv:
             report = 'practice-check.json'
         (OUTPUT / report).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -784,6 +1389,14 @@ class CheckApp(TrainMusicApp):
 
 
 if __name__ == '__main__':
+    if '--release-only' in sys.argv:
+        CheckApp.workflow = CheckApp.release_checks
+    if '--studio-only' in sys.argv:
+        CheckApp.workflow = CheckApp.studio_checks
+    if '--adaptive-only' in sys.argv:
+        CheckApp.workflow = CheckApp.adaptive_checks
+    if '--focus-only' in sys.argv:
+        CheckApp.workflow = CheckApp.focus_checks
     if '--coach-only' in sys.argv:
         CheckApp.workflow = CheckApp.coach_checks
     if '--practice-only' in sys.argv:

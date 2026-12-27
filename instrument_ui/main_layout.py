@@ -23,7 +23,7 @@ from daily_plan import minutes_for
 from .warmup_widget import WarmupWidget
 from .task_card import TaskCard
 from .card import CardHolder
-from .controls import StatusLamp
+from .controls import StatusLamp, MechanicalButton
 from . import fx
 from coach_ui.appearance import state as appearance
 from .rotary import PAGE_ICONS, RotaryEncoder
@@ -57,9 +57,19 @@ class MainLayout(FloatLayout):
                                             minimum=1, maximum=len(screens), select_on_tap=True,
                                             icons=tuple(PAGE_ICONS[name] for name in ('home', 'archive', 'body', 'stats', 'ai')))
         self._topbar = TopBar(self._screen_titles[self.sm.current], self._page_selector)
+        self._nav = BoxLayout(spacing=dp(3), padding=[dp(4), dp(3)])
+        self._nav_keys = {}
+        for name, text in zip(self._screen_order, ('训练', '资料馆', '路线', '复盘', '助教')):
+            key = Button(text=text, bold=True, font_size=dp(13), background_normal='')
+            key.bind(on_release=lambda _, target=name: self.app.show(target))
+            self._nav.add_widget(key)
+            self._nav_keys[name] = key
+        self._highlight_page(self.sm.current)
         layout = BoxLayout(orientation='vertical')
         layout.add_widget(self._topbar)
         layout.add_widget(self.sm)
+        self._topbar.bind(width=self._place_navigation)
+        self._place_navigation(self._topbar, self._topbar.width)
         self.add_widget(layout)
         self.safe_area = SafeArea(layout)
         self._boot_overlay = BootOverlay()
@@ -68,7 +78,28 @@ class MainLayout(FloatLayout):
         # 切到资料馆时才刷新当前分类，避免训练操作重建大网格。
         self.sm.bind(current=self._on_screen_changed)
 
+    def _place_navigation(self, bar, width):
+        wide = width >= dp(700)
+        parent = bar if wide else bar.parent
+        if self._nav.parent is parent:
+            return
+        if self._nav.parent:
+            self._nav.parent.remove_widget(self._nav)
+        self._page_selector.size_hint_x = None if wide else 1
+        self._page_selector.width = dp(68)
+        self._nav.size_hint_y = 1 if wide else None
+        self._nav.height = dp(44)
+        # Before the timer on desktop, just below the dial on a phone.
+        parent.add_widget(self._nav, index=1)
+
+    def _highlight_page(self, name):
+        for page, key in self._nav_keys.items():
+            active = page == name
+            key.background_color = theme.VFD_CYAN if active else theme.PANEL_RAISED
+            key.color = theme.CHASSIS if active else theme.TEXT_SECONDARY
+
     def _on_screen_changed(self, _sm, name):
+        self._highlight_page(name)
         self._page_selector.value = self._screen_order.index(name) + 1
         self._page_selector.ticks = 0
         self._page_selector._draw()
@@ -99,6 +130,7 @@ class MainLayout(FloatLayout):
 
     def _preview_page(self, ticks):
         name = self._screen_order[self._page_selector.value - 1 + int(ticks)]
+        self._highlight_page(name)
         self._topbar.set_title(self._screen_titles[name])
 
     def _turn_page(self, ticks):
@@ -128,19 +160,23 @@ class MainLayout(FloatLayout):
                             font_size=dp(theme.FONT_CAPTION), halign="left", valign="middle")
         status_text.bind(size=status_text.setter("text_size"))
         status.add_widget(status_text)
+        self.center_key = MechanicalButton(text='练习中心', color=theme.VFD_CYAN, kind='system',
+                                           size_hint_x=None,width=dp(94),font_size=dp(13))
+        self.center_key.bind(on_release=lambda *_:self.app.open_center())
+        status.add_widget(self.center_key)
         root.add_widget(status)
 
         top_row = BoxLayout(orientation="horizontal", spacing=dp(theme.CARD_SPACING))
         nuke_box = BoxLayout(orientation="vertical", spacing=dp(4))
-        nuke_box.add_widget(Label(text='[color=ffae66]DEPLOY[/color] / 练习计划', markup=True,
+        nuke_box.add_widget(Label(text='[color=ffae66]练习计划[/color]', markup=True,
                                   color=theme.TEXT_SECONDARY, font_size=dp(11), bold=True,
                                   size_hint_y=None, height=dp(23)))
         controls = BoxLayout(orientation='vertical', spacing=dp(4))
         self._deployment_cover = DeploymentCover(controls, locked=any(not item['completed'] for item in self.app.plan))
         nuke_box.add_widget(self._deployment_cover)
-        for caption, accent, symbol, action in [('顺序部署', theme.VFD_BLUE, 'next', self._deploy_next),
-                                                ('手选部署', theme.LED_RED, 'deploy', self._do_nuke),
-                                                ('修改模板', theme.VFD_ORANGE, 'create', self._edit_templates)]:
+        for caption, accent, symbol, action in [('按模板练', theme.VFD_BLUE, 'next', self._deploy_next),
+                                                ('自选顺序', theme.LED_RED, 'deploy', self._do_nuke),
+                                                ('编辑模板', theme.VFD_ORANGE, 'create', self._edit_templates)]:
             button = NukeButton(text=caption, color=accent, accent=accent, symbol=symbol)
             button.bind(on_release=lambda btn, callback=action: self._run_deployment_control(btn, callback))
             controls.add_widget(button)
@@ -249,7 +285,7 @@ class MainLayout(FloatLayout):
 def get_app_version():
     parser = configparser.ConfigParser()
     parser.read(Path(__file__).resolve().parents[1] / 'buildozer.spec', encoding='utf-8')
-    return parser.get('app', 'version', fallback='0.1.0')
+    return parser.get('app', 'version', fallback='1.0.0')
 
 
 class BootOverlay(FloatLayout):

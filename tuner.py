@@ -49,7 +49,7 @@ def downsample(samples, factor):
     return [sum(samples[i:i + factor]) // factor for i in range(0, len(samples) - factor + 1, factor)]
 
 
-def android_capture(stop, emit):
+def android_capture(stop, emit, *, raw=False):
     from jnius import autoclass
 
     record = autoclass('android.media.AudioRecord')
@@ -72,6 +72,9 @@ def android_capture(stop, emit):
             size = audio.read(buffer, needed * 2)
             if size < 0:
                 raise RuntimeError('AudioRecord read failed')
+            if raw:
+                emit(array('h', (buffer.getShort(i) for i in range(0, size, 2))).tobytes())
+                continue
             pending.extend(buffer.getShort(i) for i in range(0, size, 2))
             if len(pending) >= needed:
                 emit(downsample(pending[:needed], 6))
@@ -102,7 +105,8 @@ class MicrophoneTuner:
         self.stop = Event()
 
     def start(self):
-        Thread(target=self.capture, daemon=True).start()
+        self.thread = Thread(target=self.capture, daemon=True)
+        self.thread.start()
 
     def capture(self):
         recent = []
@@ -128,3 +132,5 @@ class MicrophoneTuner:
 
     def close(self):
         self.stop.set()
+        if hasattr(self, 'thread'):
+            self.thread.join(timeout=1)

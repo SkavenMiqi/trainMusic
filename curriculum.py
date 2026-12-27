@@ -17,11 +17,25 @@ PRACTICE_TARGETS = {
 }
 
 
+STABLE_PASSES = 2
+
+
 def suggested_bpm(key, latest=None):
     target = PRACTICE_TARGETS[key]
     if latest is None:
         return target.bpm
-    return min(300, latest['bpm'] + (5 if latest['clean'] else 0))
+    ready = latest['clean'] and latest.get('streak', 0) >= STABLE_PASSES
+    return min(300, latest['bpm'] + (5 if ready else 0))
+
+
+def progress_hint(latest):
+    bpm, streak = latest['bpm'], latest['streak']
+    if streak >= STABLE_PASSES:
+        return f'连续达标 {streak} 轮'
+    if not streak:
+        return f'同速连续达标 {STABLE_PASSES} 轮可记为稳定'
+    goal = '记为稳定' if bpm == 300 else '尝试提速'
+    return f'再以 {bpm} BPM 达标 {STABLE_PASSES - streak} 轮，可{goal}'
 
 
 STAGE_PRACTICE = (

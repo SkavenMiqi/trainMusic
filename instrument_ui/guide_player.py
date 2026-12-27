@@ -285,7 +285,7 @@ class GuidePlayer(BoxLayout):
 
     def _following(self):
         m = self.metro
-        return (self.mode == 'lesson' and m and m.running and m.signature == '4/4'
+        return (self.mode == 'lesson' and m and (m.running or m.paused) and m.signature == '4/4'
                 and m.division == self.lesson.division)
 
     def _show(self, autoplay):
@@ -315,7 +315,7 @@ class GuidePlayer(BoxLayout):
             delay = self._show_diagram()
         self._readout.text = f'{self.index + 1}/{self.count}'
         if autoplay:
-            self._play.text = '暂停'
+            self._play.text = '暂停图解' if self.mode == 'lesson' else '暂停'
             self._event = Clock.schedule_once(self._advance, delay)
 
     def _show_diagram(self):

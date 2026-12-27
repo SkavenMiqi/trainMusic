@@ -24,6 +24,21 @@ install -Dm644 "$proxy" "$stage/android/src/main/java/org/jnius/NativeInvocation
 lexers=${PYGMENTS_SOURCE:-"$root/project/.buildozer/android/platform/build-arm64-v8a/build/python-installs/talkapp/arm64-v8a/pygments"}
 test -f "$lexers/__init__.py"
 rsync -a --exclude=__pycache__ --exclude='*.pyc' "$lexers" "$stage/app/"
+# The cached runtime predates score import. Copy the pure Python modules and
+# metadata from the toolchain venv or an explicitly supplied site-packages.
+readers=${TRAINMUSIC_READERS:-$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')}
+for package in defusedxml mido packaging guitarpro attr attrs; do
+    test -f "$readers/$package/__init__.py" || {
+        echo "Missing $package. Install defusedxml, mido, packaging, PyGuitarPro and attrs in the build venv." >&2
+        exit 1
+    }
+    rsync -a --exclude=__pycache__ --exclude='*.pyc' "$readers/$package" "$stage/app/"
+done
+for meta in "$readers"/{mido,pyguitarpro,PyGuitarPro,attrs}-*.dist-info; do
+    if test -f "$meta/METADATA"; then
+        install -Dm644 "$meta/METADATA" "$stage/app/$(basename "$meta")/METADATA"
+    fi
+done
 version=$(sed -n 's/^version = //p' "$src/buildozer.spec" | tr -d '\r')
 cd "$stage/android"
 python build.py --private "$stage/app" --name TrainMusic --package org.skaven.trainmusic \

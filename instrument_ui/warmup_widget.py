@@ -30,6 +30,11 @@ class WarmupWidget(BoxLayout):
                             bold=True, halign='left', valign='middle')
         self._title.bind(size=self._title.setter('text_size'))
         header.add_widget(self._title)
+        self.focus_button = MechanicalButton(text='专注练习', kind='command', bold=True,
+                                             color=theme.VFD_ORANGE, font_size=dp(13),
+                                             size_hint_x=None, width=dp(82))
+        self.focus_button.bind(on_release=lambda *_: app.open_focus())
+        header.add_widget(self.focus_button)
         self._count = Label(color=theme.TEXT_MUTED, font_size=dp(theme.FONT_CAPTION), bold=True,
                             halign='right', valign='middle', size_hint_x=None, width=dp(44))
         self._count.bind(size=self._count.setter('text_size'))
@@ -45,20 +50,28 @@ class WarmupWidget(BoxLayout):
         self._metro_controls = ()
         self._body_inner.clear_widgets()
         self._preview = None
-        self._title.text = '[color=ff9950][size=10sp]CURRENT TARGET[/size][/color]\n[b]当前目标[/b]'
+        self.planner = None
+        self._title.text = '[b]当前目标[/b]'
         plan = self.app.plan
         self.current = next((item for item in plan if not item['completed']), None)
+        available = bool(self.current and self.current['id'] in PRACTICE_TARGETS)
+        self.focus_button.disabled = not available
+        self.focus_button.opacity = float(available)
+        self.focus_button.width = dp(74) if available else 0
+        if self.app.metronome.paused and (not available or self.current['id'] != self._current_key):
+            self.app.metronome.stop()
         if not plan:
             self._title.text = '[color=ff9950][size=10sp]DAILY PLAN[/size][/color]\n[b]今日训练时长[/b]'
             self._count.text = ''
-            self._body_inner.add_widget(HomePlanner(self.app))
+            self.planner = HomePlanner(self.app)
+            self._body_inner.add_widget(self.planner)
             return
         self._count.text = f'{sum(item["completed"] for item in plan)}/{len(plan)}'
         if self.current is None:
             self.app.metronome.stop()
             self._title.text = '[color=00ffcc][size=10sp]MISSION COMPLETE[/size][/color]\n[b]全部完成[/b]'
             notice = Label(text='[color=ff5d5d][b]SESSION REPORT[/b][/color]\n'
-                                '今天的六项练习已完成。\n点击底部「今日任务」写下曲目、小节与卡点。',
+                                f'本轮 {len(plan)} 项练习已完成。\n点击底部「今日任务」写下曲目、小节与卡点。',
                            markup=True, color=theme.TEXT_PRIMARY, font_size=dp(12), halign='left', valign='top')
             notice.bind(size=notice.setter('text_size'))
             self._body_inner.add_widget(notice)
@@ -111,19 +124,23 @@ class WarmupWidget(BoxLayout):
         self._body_inner.add_widget(console)
 
     def follow_beat(self, metro):
+        position = metro.position()
         if self.metro_panel:
-            self.metro_panel.update(metro)
+            self.metro_panel.update(metro, position)
         if self._metro_controls:
             for control, value in zip(self._metro_controls, (metro.bpm, metro.beats, metro.division)):
                 control.sync(value)
         preview = self._preview
         if preview is None or not preview.lesson:
             return
-        position = metro.position() if metro.signature == '4/4' and metro.division == preview.lesson.division else None
+        if metro.signature != '4/4' or metro.division != preview.lesson.division:
+            position = None
         index = preview.lesson.position(*position) if position else None
         if preview.active != index:
             preview.active = index
             preview.draw()
+        if self.app.focus_view:
+            self.app.focus_view.update(position, index)
 
     def _fit_cue(self, *_):
         # Wrap by character for the narrow portrait display, keeping fret
@@ -192,12 +209,20 @@ class WarmupWidget(BoxLayout):
                      halign='left', valign='middle', size_hint_y=None, height=dp(20), shorten=True)
         name.bind(size=name.setter('text_size'))
         card.add_widget(name)
+        if exercise.key == 'song':
+            section = self.app.journal.assigned()
+            if section:
+                from .songs import SectionPractice
+                key = MechanicalButton(text='练习段落  ·  '+section['name'][:12], kind='system',
+                                       color=theme.VFD_CYAN, font_size=dp(13),size_hint_y=None,height=dp(34))
+                key.bind(on_release=lambda *_:SectionPractice(self.app,section).open())
+                card.add_widget(key)
         controls = BoxLayout(size_hint_y=None, height=dp(94 if appearance.enhanced else 50), spacing=dp(6))
         if exercise.key in PRACTICE_TARGETS:
             self.bpm = self.app.target_bpm(exercise.key)
             metro = self.app.metronome
             controls.add_widget(self._stepper(self.bpm, 'BPM', 30, 300,
-                                              lambda value: self._set_bpm(exercise.key, value)))
+                                              self.set_bpm))
             controls.add_widget(self._stepper(metro.beats, '拍/小节', 2, 7,
                                               lambda value: metro.set_signature(f'{value}/4')))
             controls.add_widget(self._stepper(metro.division, '细分', 1, 4,
@@ -236,10 +261,10 @@ class WarmupWidget(BoxLayout):
             fit(self._body_inner, self._body_inner.height)
         return card
 
-    def _set_bpm(self, key, value):
-        self.bpm = value
-        self.app.tempo_overrides[key] = value
+    def set_bpm(self, value):
         self.app.metronome.set_bpm(value)
+        self.bpm = self.app.metronome.bpm
+        self.app.tempo_overrides[self.current['id']] = self.bpm
 
     def _set_division(self, value):
         self.app.metronome.division = value
@@ -285,8 +310,6 @@ class WarmupWidget(BoxLayout):
         if not self.current or self.current['id'] != exercise.key:
             return
         if exercise.key in PRACTICE_TARGETS:
-            clean = level != '太吃力'
-            self.app.store.record_attempt(self.app.day, exercise.key, self.bpm, clean,
-                                          f'首页自检 · {level} · {"达标" if clean else "仍需巩固"}')
-            self.app.tempo_overrides.pop(exercise.key, None)
-        self.app.toggle_item(exercise.key)
+            self.app.finish_practice(exercise, level, self.bpm)
+        else:
+            self.app.toggle_item(exercise.key)

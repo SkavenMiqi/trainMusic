@@ -97,7 +97,7 @@ class PracticeMetronome(BoxLayout):
         self.add_widget(self.keys)
         self.bind(size=self._fit)
         self._fit()
-        self.update(app.metronome)
+        self.update(app.metronome, app.metronome.position())
 
     def _fit(self, *_):
         self.keys.height = min(dp(44), self.height*.39)
@@ -106,12 +106,12 @@ class PracticeMetronome(BoxLayout):
         for key in self.keys.children:
             key.font_size = size
 
-    def update(self, metro):
-        position = metro.position()
+    def update(self, metro, position):
         self.beats.update(metro, position)
-        self.name.text = ('无音频' if metro.running and metro.audio_error else
+        self.name.text = ('跟拍暂停' if metro.paused else
+                          '无音频' if metro.running and metro.audio_error else
                           '预备拍' if position and not position[0] else '节拍器')
         self.tempo.text = f'{metro.bpm} BPM  ·  {metro.signature}'
-        self.play.text = '停止' if metro.running else '播放'
+        self.play.text = '暂停' if metro.running else '继续' if metro.paused else '播放'
         self.play.latched = metro.running
         self.play.color = theme.VFD_ORANGE if metro.running else theme.VFD_CYAN

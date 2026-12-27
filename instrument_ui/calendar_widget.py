@@ -13,7 +13,7 @@ from kivy.animation import Animation
 from kivy.graphics import Color, Line, Rectangle
 from kivy.metrics import dp
 from kivy.utils import escape_markup
-from curriculum import EXERCISES
+from skill_progress import attempt_title
 from . import theme
 from . import sounds
 from . import fx
@@ -119,7 +119,7 @@ class CalendarHeatmap(BoxLayout):
                     clr = (*theme.DISPLAY_OFF[:3], 0.25)
                     tclr = theme.TEXT_MUTED
                 elif info:
-                    if info['done'] == len(EXERCISES):
+                    if info['total'] and info['done'] == info['total']:
                         clr = theme.VFD_CYAN; tclr = theme.CHASSIS
                     elif info['done']:
                         clr = theme.VFD_ORANGE; tclr = theme.CHASSIS
@@ -129,7 +129,7 @@ class CalendarHeatmap(BoxLayout):
                     clr = theme.DISPLAY_OFF; tclr = theme.TEXT_SECONDARY
                 if d == today:
                     if info:
-                        clr = theme.VFD_CYAN if info['done'] == len(EXERCISES) else theme.VFD_ORANGE
+                        clr = theme.VFD_CYAN if info['total'] and info['done'] == info['total'] else theme.VFD_ORANGE
                     else:
                         clr = theme.TODAY_RING
                     tclr = theme.TEXT_PRIMARY
@@ -279,7 +279,7 @@ class CalendarHeatmap(BoxLayout):
 
     def _load_dates(self):
         self.active_dates = {row['day']: dict(row) for row in self.app.store.history()}
-        self.nuked_dates = {day for day, row in self.active_dates.items() if row['done'] == len(EXERCISES)}
+        self.nuked_dates = {day for day, row in self.active_dates.items() if row['total'] and row['done'] == row['total']}
 
     def refresh(self):
         self._load_dates()
@@ -298,7 +298,7 @@ class DayDetailPopup(ModalView):
     def _build_ui(self):
         session = self.session
         attempts = self.app.store.day_attempts(self.date_str)
-        names = {item.key: item.name for item in EXERCISES}
+        feedback = self.app.store.feedback(self.date_str)
         root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         with root.canvas.before:
             Color(*theme.CHASSIS)
@@ -331,7 +331,7 @@ class DayDetailPopup(ModalView):
         root.add_widget(header)
 
         summary = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(6))
-        summary.add_widget(self._metric("PROGRESS / 完成", sum(self.items.values()), "/6",
+        summary.add_widget(self._metric("PROGRESS / 本轮", sum(self.items.values()), f"/{len(self.items)}",
                                         theme.VFD_ORANGE))
         summary.add_widget(self._metric("TIME / 练习", self.app.store.elapsed(session) // 60 if session else 0, "MIN",
                                         theme.VFD_CYAN))
@@ -352,10 +352,10 @@ class DayDetailPopup(ModalView):
                 done = self.items.get(item.key)
                 name = plan.lesson(item.key).title if session['snapshot'] else item.name
                 plan_lines.append((f'{index:02d}  {escape_markup(name)} · {plan.minutes[item.key]} 分钟 · '
-                                   f'{"完成" if done else "待做"}',
+                                   f'{"完成" if done else "待做"}  {feedback.get(item.key, "")}',
                                    theme.VFD_CYAN if done else theme.TEXT_SECONDARY))
         log.add_widget(self._section(heading, theme.VFD_BLUE, plan_lines))
-        attempt_lines = [(f'{escape_markup(names[row["exercise"]])} · {row["bpm"]} BPM · '
+        attempt_lines = [(f'{escape_markup(attempt_title(row))} · {row["bpm"]} BPM · '
                           f'{"达标" if row["clean"] else "待巩固"}\n{escape_markup(row["note"])}',
                           theme.TEXT_PRIMARY) for row in attempts]
         log.add_widget(self._section("ATTEMPTS / 速度与自检", theme.VFD_CYAN, attempt_lines))

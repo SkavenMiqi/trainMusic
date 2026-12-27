@@ -14,7 +14,7 @@ def practice_state(app):
                   minutes=plan.minutes[exercise.key] if plan else None)
              for exercise in store.sequence(day)]
     milestones = store.milestones()
-    progress = store.exercise_progress()
+    progress = store.exercise_progress(plan.stage if plan else 1)
     for item in items:
         if plan:
             item['lesson'] = plan.lesson(item['id']).title
@@ -55,7 +55,7 @@ def set_metronome(metro, args):
         raise ValueError('重音字符数应匹配拍数，只能用 0、1、2。')
     was_running = metro.running
     settings_changed = any(key != 'running' for key in args)
-    if was_running and (settings_changed or not args.get('running', True)):
+    if (was_running or getattr(metro, 'paused', False)) and (settings_changed or not args.get('running', True)):
         metro.stop()
     if 'signature' in args:
         metro.set_signature(signature)
@@ -79,7 +79,8 @@ def act(app, name, args):
         target = date.fromisoformat(args['day']).isoformat() if 'day' in args else None
         week = date.fromisoformat(args['week']).isoformat() if 'week' in args else app.review_week.isoformat()
         entries = [dict(day=row['day'], mode=row['mode'], minutes=minutes_for(row['mode']),
-                        completed=row['done'], seconds=store.elapsed(row),
+                        completed=row['current_done'], total=row['current_total'],
+                        previous_rounds=row['previous_rounds'], seconds=store.elapsed(row),
                         note=row['note'][:2400]) for row in store.history() if target is None or row['day'] == target]
         return {'days': entries[:14], 'week': week, 'review': store.get_review(week)[:3000]}
     if name == 'find_guides':
@@ -123,6 +124,8 @@ def act(app, name, args):
         exercise = exercise_for(args['exercise'])
         if not session:
             raise ValueError('请先部署今日练习。')
+        if exercise.key not in items:
+            raise ValueError('该练习不在本轮计划中。')
         if items[exercise.key] != args['done']:
             store.toggle_item(day, exercise.key)
         message = f'{exercise.name}：' + ('已完成' if args['done'] else '待练习')

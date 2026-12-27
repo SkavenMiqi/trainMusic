@@ -152,7 +152,7 @@ class ChatView(BoxLayout):
         session, items = self.app.store.get_day(self.app.day)
         pending = next((item.name for item in self.app.store.sequence(self.app.day) if not items.get(item.key)), '')
         state = ('待部署' if not session else pending or '今日练习已完成')
-        self.progress_button.text = f'进度 {sum(items.values())}/{len(EXERCISES)} · {state}'
+        self.progress_button.text = f'进度 {sum(items.values())}/{len(items) or len(EXERCISES)} · {state}'
 
     def set_output_mode(self, mode):
         self.history.set_output_mode(self.chat_id, mode)
